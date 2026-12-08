@@ -32,10 +32,10 @@ docker compose run --rm workspace pnpm changeset
 
 Choose the packages, the bump and write a note for people who use the package.
 
-| Bump | When |
-|---|---|
-| `patch` | A fix with no change for people who already use it |
-| `minor` | A new feature, or a new optional configuration field |
+| Bump    | When                                                                                                      |
+| ------- | --------------------------------------------------------------------------------------------------------- |
+| `patch` | A fix with no change for people who already use it                                                        |
+| `minor` | A new feature, or a new optional configuration field                                                      |
 | `major` | A change that can break an installation that works: a renamed field, a stricter check, a removed behavior |
 
 The CI fails if a package changed and has no changeset.
@@ -60,11 +60,11 @@ The owner of the npm account does this. The account is `thormail`, one of the pu
 1. A package that does not exist yet needs its **first version published once** from the npm account (`npm publish --access public` from the built package folder). Trusted Publishing can only be set for a package that exists.
 2. For **each package**, open `https://www.npmjs.com/package/<name>/access` and go to **Trusted Publisher**.
 3. Choose **GitHub Actions** and write:
-   - Organization or user: `thormail`
-   - Repository: `thormail-ecosystem`
-   - Workflow filename: `release.yml`
-   - Environment name: empty
-   - Allowed actions: check **Allow `npm publish`**. The workflow publishes with `changeset publish`, which runs `npm publish`; `npm stage publish` alone is not enough. Leave **Allow `npm dist-tag`** unchecked: Changesets publishes to `latest` and does not manage tags.
+    - Organization or user: `thormail`
+    - Repository: `thormail-ecosystem`
+    - Workflow filename: `release.yml`
+    - Environment name: empty
+    - Allowed actions: check **Allow `npm publish`**. The workflow publishes with `changeset publish`, which runs `npm publish`; `npm stage publish` alone is not enough. Leave **Allow `npm dist-tag`** unchecked: Changesets publishes to `latest` and does not manage tags.
 4. Check that the fields are right, because they cannot be changed later: to change them, delete the connection and create a new one. Then save. There is no token to create and nothing to store in GitHub.
 5. Optional: in the package settings, choose **Require two-factor authentication and disallow tokens**, so only the workflow can publish.
 

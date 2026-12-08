@@ -23,20 +23,20 @@ The behavior of the class is defined by the core: the [adapter interface](https:
 
 ### `package.json`
 
-| Field | Value |
-|---|---|
-| `name` | `thormail-adapter-` plus lowercase letters, numbers and `-` |
-| `version` | Semver, changed only by Changesets |
-| `type` | `module` |
-| `main`, `exports` | `./dist/index.js` |
-| `files` | `["dist", "README.md", "LICENSE"]` |
-| `license` | `MIT` |
-| `keywords` | Includes `thormail` and `thormail-adapter` |
-| `engines.node` | `>=24` |
-| `repository` | This repository, with `directory` set to the package folder |
-| `publishConfig` | `access: public` and `provenance: true` |
-| `scripts` | No `preinstall`, `install` or `postinstall` |
-| `dependencies` | Only what the provider needs, each one justified in its README |
+| Field             | Value                                                          |
+| ----------------- | -------------------------------------------------------------- |
+| `name`            | `thormail-adapter-` plus lowercase letters, numbers and `-`    |
+| `version`         | Semver, changed only by Changesets                             |
+| `type`            | `module`                                                       |
+| `main`, `exports` | `./dist/index.js`                                              |
+| `files`           | `["dist", "README.md", "LICENSE"]`                             |
+| `license`         | `MIT`                                                          |
+| `keywords`        | Includes `thormail` and `thormail-adapter`                     |
+| `engines.node`    | `>=24`                                                         |
+| `repository`      | This repository, with `directory` set to the package folder    |
+| `publishConfig`   | `access: public` and `provenance: true`                        |
+| `scripts`         | No `preinstall`, `install` or `postinstall`                    |
+| `dependencies`    | Only what the provider needs, each one justified in its README |
 
 ## Interfaces
 

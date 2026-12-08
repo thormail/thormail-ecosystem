@@ -107,6 +107,8 @@ importers:
         specifier: workspace:*
         version: link:../../../tooling
 
+  scripts: {}
+
   tooling: {}
 
 packages:

@@ -1,0 +1,11 @@
+{
+    "name": "@thormail/scripts",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Scripts of the release workflow",
+    "license": "MIT",
+    "type": "module",
+    "scripts": {
+        "typecheck": "tsc -p tsconfig.json --noEmit"
+    }
+}

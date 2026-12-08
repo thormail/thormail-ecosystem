@@ -23,7 +23,7 @@ jobs:
       pull-requests: write # the version pull request
       id-token: write # the OIDC identity that npm trusts, and the provenance
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v7
         with:
@@ -35,7 +35,7 @@ jobs:
       - uses: changesets/action@v1
         with:
           version: pnpm version-packages
-          publish: pnpm release
+          publish: pnpm release # runs scripts/publish.ts: npm publish with OIDC, safe to run again
           title: 'chore: version packages'
           commit: 'chore: version packages'
         env:
