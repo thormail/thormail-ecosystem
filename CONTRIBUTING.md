@@ -6,7 +6,7 @@ By contributing you agree to the [MIT license](LICENSE) (the WordPress plugin is
 
 ## Before you start
 
-- **A new adapter:** open a [new adapter discussion](https://github.com/thormail/thormail-ecosystem/discussions/new?category=new-adapter-requests) first. You can also publish it from your own npm account as `thormail-adapter-<provider>`, and ThorMail will find it.
+- **A new adapter:** open a [new adapter discussion](https://github.com/thormail/thormail-ecosystem/discussions/new?category=new-adapter) first. You can also publish it from your own npm account as `thormail-adapter-<provider>`, and ThorMail will find it.
 - **A big change:** open a discussion first, so nobody wastes time.
 - **A problem of the core** (backend, worker, dashboard): use [thormail/thormail](https://github.com/thormail/thormail/issues/new/choose).
 - **A vulnerability:** read [SECURITY.md](SECURITY.md). Do not open an issue.

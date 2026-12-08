@@ -77,7 +77,7 @@ Your provider has no adapter? An adapter is a small package: a class with a form
 3. Pass the [rules of an adapter package](docs/contracts/adapters/adapter-package.md), which the shared contract test checks.
 4. Name it `thormail-adapter-<provider>` and publish it from your own npm account. ThorMail finds it by that name.
 
-To have it maintained here as an official adapter, open a [new adapter discussion](https://github.com/thormail/thormail-ecosystem/discussions/new?category=new-adapter-requests) first.
+To have it maintained here as an official adapter, open a [new adapter discussion](https://github.com/thormail/thormail-ecosystem/discussions/new?category=new-adapter) first.
 
 ## Develop
 
