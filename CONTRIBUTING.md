@@ -22,7 +22,7 @@ docker compose run --rm workspace pnpm install
 docker compose run --rm workspace pnpm check
 ```
 
-With Node.js 24 and pnpm, `pnpm install` and `pnpm check` work directly. `pnpm check` builds, type checks, lints and tests every package. One package: `pnpm --filter <name> test`.
+With Node.js 24 and pnpm, `pnpm install` and `pnpm check` work directly. `pnpm check` builds, type checks, lints and tests every package. One package: `pnpm --filter <name> test`. `pnpm test:integration` installs every package in the published images of ThorMail (it needs Docker); the CI runs it, and [the guide](docs/guides/testing/integration-tests.md) says how to add a case.
 
 ## What a good pull request has
 
