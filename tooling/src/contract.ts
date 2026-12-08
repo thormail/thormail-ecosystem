@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /** The types that the dashboard knows how to draw. From the adapter interface of the ThorMail core. */
-const FIELD_TYPES = ['text', 'password', 'number', 'boolean', 'select', 'textarea', 'json-template'];
+const FIELD_TYPES = ['text', 'password', 'number', 'boolean', 'select', 'textarea', 'json-template', 'customHeaders'];
 const LOAD_LIMIT_MS = 5000;
 const PACKAGE_NAME = /^thormail-adapter-[a-z0-9-]+$/;
 
@@ -16,7 +16,7 @@ interface Field {
 }
 
 interface AdapterClass {
-    new (config: Record<string, unknown>): Record<string, unknown>;
+    new (config: object): Record<string, unknown>;
     getMetadata?: () => { name?: unknown; description?: unknown; type?: unknown };
     getConfigSchema?: () => Field[];
 }
@@ -27,7 +27,6 @@ interface Manifest {
     type?: string;
     main?: string;
     exports?: unknown;
-    types?: string;
     license?: string;
     files?: string[];
     keywords?: string[];
@@ -60,7 +59,6 @@ export function manifestProblems(manifest: Manifest): string[] {
         ((JSON.stringify(manifest.exports) as string | undefined) ?? '').includes('./dist/index.js'),
         'exports must point to ./dist/index.js'
     );
-    check(manifest.types === './dist/index.d.ts', 'types must be ./dist/index.d.ts');
     check(manifest.license === 'MIT', 'license must be MIT');
     check(Boolean(manifest.files?.includes('dist')), 'files must include dist');
     check(!manifest.files?.some((file) => /^src|test/.test(file)), 'files must not publish src or test');
@@ -94,10 +92,7 @@ export async function loadAdapter(packageFolder: string): Promise<AdapterClass> 
  * The shared contract test: what the core needs from every adapter, whatever the provider is.
  * It checks the shape of the class and of its configuration form. Behavior against a provider is tested by each package.
  */
-export async function assertAdapterContract(
-    packageFolder: string,
-    sampleConfig: Record<string, unknown> = {}
-): Promise<void> {
+export async function assertAdapterContract(packageFolder: string, sampleConfig: object = {}): Promise<void> {
     assert.deepEqual(manifestProblems(readManifest(packageFolder)), []);
 
     const Adapter = await loadAdapter(packageFolder);

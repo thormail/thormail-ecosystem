@@ -29,7 +29,6 @@ The behavior of the class is defined by the core: the [adapter interface](https:
 | `version` | Semver, changed only by Changesets |
 | `type` | `module` |
 | `main`, `exports` | `./dist/index.js` |
-| `types` | `./dist/index.d.ts` |
 | `files` | `["dist", "README.md", "LICENSE"]` |
 | `license` | `MIT` |
 | `keywords` | Includes `thormail` and `thormail-adapter` |
@@ -41,7 +40,7 @@ The behavior of the class is defined by the core: the [adapter interface](https:
 
 ## Interfaces
 
-The package default-exports a class with the methods of the core interface. The build is plain `tsc` output: readable, not minified, with no bundled code.
+The package default-exports a class with the methods of the core interface. The build is plain `tsc` output: readable, not minified, with no bundled code and no declaration files, because the core does not use types. The types of the interface live in `tooling/adapter-types.d.ts` and are imported with `import type`, so they never reach the package.
 
 ## Rules and invariants
 

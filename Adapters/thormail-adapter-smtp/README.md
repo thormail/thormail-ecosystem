@@ -1,6 +1,6 @@
 # SMTP Adapter for ThorMail
 
-Adapter for [ThorMail](https://thormail.io), the professional self-hosted delivery orchestration server.
+Adapter for [ThorMail](https://github.com/thormail/thormail), the free and open-source self-hosted messaging API.
 
 > [!IMPORTANT]
 > To use this adapter, you must have a running instance of **ThorMail** installed.
@@ -158,3 +158,27 @@ If you are using Gmail, you must use an **App Password** if you have 2-Step Veri
 ## License
 
 ISC
+
+## Behavior
+
+* **Timeouts:** the connection, the greeting and the socket give up after 10, 10 and 20 seconds, before the 30 seconds that ThorMail allows.
+* **Retries:** a network error or a `4xx` answer of the server is temporary, so ThorMail tries again or uses another adapter. A `5xx` answer or a failed login ends the message.
+* **Attachments:** only web addresses (`http` or `https`) are accepted in `path` or `href`. A local path is refused, so a message cannot read a file of the server.
+* **Headers:** the custom headers of the configuration and the `headers` of the message are both sent. The ones of the message win.
+* **Webhooks:** SMTP has none, so delivery notices are not available with this adapter.
+
+This adapter is maintained by the ThorMail project and is not endorsed by any mail provider.
+
+## Development
+
+From the root of the [ecosystem repository](https://github.com/thormail/thormail-ecosystem):
+
+```bash
+docker compose run --rm workspace pnpm --filter thormail-adapter-smtp test
+```
+
+The tests run against an invented SMTP server. They never send a real email.
+
+## License
+
+[MIT](LICENSE)

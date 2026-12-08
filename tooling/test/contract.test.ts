@@ -11,7 +11,6 @@ const GOOD_MANIFEST = {
     type: 'module',
     main: './dist/index.js',
     exports: './dist/index.js',
-    types: './dist/index.d.ts',
     license: 'MIT',
     files: ['dist', 'README.md', 'LICENSE'],
     keywords: ['thormail', 'thormail-adapter'],

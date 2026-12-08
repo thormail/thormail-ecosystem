@@ -7,7 +7,10 @@
     "type": "module",
     "exports": {
         "./contract": "./src/contract.ts",
-        "./mock-server": "./src/mock-server.ts"
+        "./mock-server": "./src/mock-server.ts",
+        "./adapter-types": {
+            "types": "./adapter-types.d.ts"
+        }
     },
     "scripts": {
         "typecheck": "tsc -p tsconfig.json --noEmit",
