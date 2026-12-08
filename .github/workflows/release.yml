@@ -1,0 +1,42 @@
+# Opens a "version packages" pull request from the changesets on main. Merging it publishes the packages whose version changed.
+# Publishing uses npm Trusted Publishing (OIDC): there is no npm token. The owner of the npm account sets this workflow as the
+# trusted publisher of each package once. See docs/guides/release/release-a-package.md.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # tags and the version branch
+      pull-requests: write # the version pull request
+      id-token: write # the OIDC identity that npm trusts, and the provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - uses: changesets/action@v1
+        with:
+          version: pnpm version-packages
+          publish: pnpm release
+          title: 'chore: version packages'
+          commit: 'chore: version packages'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

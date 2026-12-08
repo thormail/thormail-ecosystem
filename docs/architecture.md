@@ -37,6 +37,8 @@ It is a pnpm workspace. Every package is independent: its own version, changelog
 | `Clients/wordpress/thormail-client` | not on npm | WordPress plugin that sends through the API |
 | `tooling/` | private | Shared test helpers: the adapter contract test and a mock provider server |
 
+`@thormail/client` is built twice, to `dist/esm` and `dist/cjs`, because applications use both module systems. `exports` picks the right one and carries its types.
+
 ### An adapter package
 
 ```

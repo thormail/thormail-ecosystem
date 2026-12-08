@@ -1,0 +1,18 @@
+# Weekly updates, one pull request for each ecosystem. Every pull request runs the whole `pnpm check` before it can be merged.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ['/', '/tooling', '/Adapters/*', '/Clients/js/*']
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # The types follow the version of Node.js that runs ThorMail (24).
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

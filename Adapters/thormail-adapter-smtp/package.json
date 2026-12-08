@@ -41,11 +41,11 @@
         "test": "pnpm build && node --test \"test/*.test.ts\""
     },
     "dependencies": {
-        "nodemailer": "^7.0.0"
+        "nodemailer": "^10.6.4"
     },
     "devDependencies": {
         "@thormail/tooling": "workspace:*",
-        "@types/nodemailer": "^7.0.0",
+        "@types/nodemailer": "^8.0.0",
         "smtp-server": "^3.13.0",
         "@types/smtp-server": "^3.5.0",
         "mailparser": "^3.7.0",
