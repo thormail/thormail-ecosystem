@@ -63,13 +63,14 @@ The owner of the npm account does this. The account is `thormail`, one of the pu
    - Organization or user: `thormail`
    - Repository: `thormail-ecosystem`
    - Workflow filename: `release.yml`
-   - Environment: empty
-4. Save. There is no token to create and nothing to store in GitHub.
+   - Environment name: empty
+   - Allowed actions: check **Allow `npm publish`**. The workflow publishes with `changeset publish`, which runs `npm publish`; `npm stage publish` alone is not enough. Leave **Allow `npm dist-tag`** unchecked: Changesets publishes to `latest` and does not manage tags.
+4. Check that the fields are right, because they cannot be changed later: to change them, delete the connection and create a new one. Then save. There is no token to create and nothing to store in GitHub.
 5. Optional: in the package settings, choose **Require two-factor authentication and disallow tokens**, so only the workflow can publish.
 
 ## What can go wrong
 
-- **`E404` or "not authorized" when publishing:** the trusted publisher of that package is missing or has another workflow name. Check step 3 of the setup.
+- **`E404` or "not authorized" when publishing:** the trusted publisher of that package is missing, has another workflow name, or does not allow `npm publish`. Check step 3 of the setup.
 - **The checks do not run on the version pull request:** GitHub does not start workflows for a pull request that the default `GITHUB_TOKEN` opens. If `pnpm check` is a required status, close and reopen the pull request, or give the release workflow a token of a GitHub App.
 - **The version PR does not open:** there are no changesets on `main`. Check `.changeset/`.
 - **A bad version is out:** never replace it. Publish a fix with a new changeset and run `npm deprecate <name>@<version> "reason"`.
