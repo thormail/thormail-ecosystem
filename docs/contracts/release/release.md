@@ -31,7 +31,7 @@ tags: release, npm, changesets, provenance
 
 ## Rules and invariants
 
-- Only the release workflow publishes. Nobody runs `npm publish` by hand.
+- Only the release workflow publishes. Nobody runs `npm publish` by hand. The workflow runs `scripts/publish.ts`, which calls `npm publish` for each version that is not on npm, and fails if the registry does not have the version afterwards. (`changeset publish` through pnpm reported success in the first release and published nothing.)
 - The workflow authenticates with **npm Trusted Publishing** (OIDC). There is no `NPM_TOKEN`. Each package has the workflow of this repository set as its trusted publisher in npmjs.com, by the owner of the npm account.
 - Every version has **provenance**.
 - The build and the tests run in the same workflow, before publishing.

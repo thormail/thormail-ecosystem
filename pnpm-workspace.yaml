@@ -1,4 +1,5 @@
 packages:
-  - Adapters/*
-  - Clients/js/*
-  - tooling
+    - Adapters/*
+    - Clients/js/*
+    - tooling
+    - scripts
