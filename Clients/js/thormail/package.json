@@ -1,6 +1,6 @@
 {
     "name": "@thormail/client",
-    "version": "1.0.2",
+    "version": "2.0.0",
     "description": "Official Node.js client for the ThorMail send API: email, SMS, push and any other message type",
     "type": "module",
     "main": "./dist/cjs/index.js",
