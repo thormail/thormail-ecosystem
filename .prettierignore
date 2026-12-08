@@ -1,0 +1,10 @@
+node_modules
+dist
+pnpm-lock.yaml
+Clients/wordpress
+docs/images
+CHANGELOG.md
+Dockers
+.github
+docker-compose.yml
+.pnpm-store

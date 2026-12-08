@@ -1,0 +1,32 @@
+{
+    "name": "thormail-ecosystem",
+    "private": true,
+    "description": "Official adapters and clients of ThorMail",
+    "license": "MIT",
+    "type": "module",
+    "packageManager": "pnpm@10.34.9",
+    "engines": {
+        "node": ">=24"
+    },
+    "scripts": {
+        "build": "pnpm -r --filter \"./Adapters/*\" --filter \"./Clients/js/*\" run build",
+        "typecheck": "pnpm -r run typecheck",
+        "lint": "eslint . && prettier --check \"**/*.{ts,json,yml}\"",
+        "format": "prettier --write \"**/*.{ts,json,yml}\"",
+        "test": "pnpm -r run test",
+        "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test",
+        "changeset": "changeset",
+        "version-packages": "changeset version",
+        "release": "pnpm build && changeset publish"
+    },
+    "devDependencies": {
+        "@changesets/changelog-github": "^0.5.1",
+        "@changesets/cli": "^2.29.0",
+        "@eslint/js": "^9.0.0",
+        "@types/node": "^24.0.0",
+        "eslint": "^9.0.0",
+        "prettier": "^3.5.0",
+        "typescript": "^5.8.0",
+        "typescript-eslint": "^8.30.0"
+    }
+}

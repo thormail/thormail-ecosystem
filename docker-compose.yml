@@ -1,0 +1,19 @@
+# Development workspace: Node.js 24 with pnpm, so nothing is installed on the host.
+#   docker compose run --rm workspace pnpm install
+#   docker compose run --rm workspace pnpm check
+name: thormail-ecosystem
+services:
+  workspace:
+    image: node:24-slim
+    working_dir: /work
+    volumes:
+      - .:/work
+    environment:
+      CI: "true"
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    entrypoint: ["sh", "-c", "corepack enable >/dev/null && exec \"$@\"", "--"]
+    command: ["pnpm", "check"]
+networks:
+  default:
+    name: devnet
+    external: true

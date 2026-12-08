@@ -167,3 +167,6 @@ publish.sh
 **/.env.*
 **/.npmrc
 
+
+# pnpm store of the development container
+.pnpm-store/

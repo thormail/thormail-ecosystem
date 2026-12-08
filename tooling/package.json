@@ -1,0 +1,16 @@
+{
+    "name": "@thormail/tooling",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Shared test helpers for the packages of the ThorMail ecosystem",
+    "license": "MIT",
+    "type": "module",
+    "exports": {
+        "./contract": "./src/contract.ts",
+        "./mock-server": "./src/mock-server.ts"
+    },
+    "scripts": {
+        "typecheck": "tsc -p tsconfig.json --noEmit",
+        "test": "node --test \"test/*.test.ts\""
+    }
+}
