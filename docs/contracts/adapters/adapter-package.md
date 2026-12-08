@@ -50,7 +50,7 @@ The package default-exports a class with the methods of the core interface. The 
 - `isTemporary` is `true` only for network errors, timeouts, rate limits (`429`) and `5xx`. Any other provider answer ends the job.
 - `idempotencyKey` is passed to the provider when it supports one.
 - Credentials never appear in logs, errors or results.
-- `webhook` verifies the signature over `rawBody` when the provider signs events. Without a configured secret it refuses the event, unless the provider has no signature at all, and then the README says so.
+- `webhook` verifies the signature over `rawBody` when the provider signs its events. The secret is an optional field of the configuration: when it is set, an event with a wrong or missing signature is refused; when it is not, the event is accepted so installations that already work keep working, and the README says that a secret should be set. A provider without signatures says so in the README.
 - The adapter does not read local files and does not run commands.
 - Every package passes the shared contract test: the built `dist/index.js` loads the way the core loads it, and its metadata, schema and methods have the shapes of the core.
 - Every package has tests with a mock provider. Tests never reach a real provider.

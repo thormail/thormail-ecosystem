@@ -1,10 +1,62 @@
-import crypto from 'crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import type {
+    AdapterMetadata,
+    ConfigField,
+    Health,
+    SendParams,
+    SendResult,
+    ValidateResult,
+    WebhookResult,
+    WebhookStatus
+} from '@thormail/tooling/adapter-types';
+
+const BASE_URL = 'https://api.resend.com';
+
+/** ThorMail stops waiting at 30 seconds, so the adapter gives up before. */
+const REQUEST_TIMEOUT_MS = 20_000;
+
+/** Webhooks older (or newer) than this many seconds are refused. */
+const WEBHOOK_TOLERANCE_SECONDS = 300;
+
+/** Seconds to stop using the adapter after a rate limit, when Resend does not say how long. */
+const DEFAULT_PAUSE_SECONDS = 60;
+const DAILY_QUOTA_PAUSE_SECONDS = 3600;
+const MONTHLY_QUOTA_PAUSE_SECONDS = 86_400;
+
+export interface ResendConfig {
+    apiKey?: string;
+    fromEmail?: string;
+    fromName?: string;
+    webhookSigningSecret?: string;
+    custom_name?: string;
+}
+
+type Json = Record<string, unknown>;
+
+/** The answer of the Resend API: the status, the headers and the JSON body (or `{ message }` when it is not JSON). */
+interface ApiResponse {
+    ok: boolean;
+    status: number;
+    headers: Headers;
+    data: Json;
+}
+
+type ApiResult = { kind: 'response'; response: ApiResponse } | { kind: 'network-error'; message: string };
+
+/** Resend events that ThorMail understands. The other ones (`email.sent`, `email.delivery_delayed`, ...) are ignored. */
+const EVENT_STATUS = new Map<string, WebhookStatus>([
+    ['email.delivered', 'DELIVERED'],
+    ['email.bounced', 'HARD-REJECT'],
+    ['email.complained', 'COMPLAINED'],
+    ['email.clicked', 'CLICKED'],
+    ['email.opened', 'OPENED']
+]);
 
 export default class ResendAdapter {
-    /**
-     * Defines the configuration form schema for the frontend.
-     */
-    static getConfigSchema() {
+    readonly #config: ResendConfig;
+
+    /** Defines the configuration form schema for the dashboard. */
+    static getConfigSchema(): ConfigField[] {
         return [
             {
                 name: 'apiKey',
@@ -54,10 +106,8 @@ export default class ResendAdapter {
         ];
     }
 
-    /**
-     * Defines adapter metadata for the registry.
-     */
-    static getMetadata() {
+    /** Defines adapter metadata for the registry. */
+    static getMetadata(): AdapterMetadata {
         return {
             name: 'Resend',
             description: 'Send emails via Resend API.',
@@ -65,166 +115,44 @@ export default class ResendAdapter {
         };
     }
 
-    /**
-     * @param {Object} config - { apiKey, fromEmail, fromName }
-     */
-    constructor(config) {
-        this.config = config;
-        this.baseUrl = 'https://api.resend.com';
+    /** The constructor only keeps the configuration: it makes no network call. */
+    constructor(config: ResendConfig) {
+        this.#config = config;
     }
 
-    /**
-     * Internal helper to make HTTP requests to Resend API.
-     * centralizes auth, headers, parsing, and error handling.
-     */
-    async _request(method, endpoint, body = null, options = {}) {
-        const url = `${this.baseUrl}${endpoint}`;
-        const headers = {
-            'Authorization': `Bearer ${this.config.apiKey}`,
-            'Content-Type': 'application/json'
-        };
-
-        if (options.headers) {
-            Object.assign(headers, options.headers);
-        }
-
-        const fetchOptions = {
+    /** Makes a request to the Resend API. Network errors and timeouts are returned, not thrown. */
+    async #request(
+        method: 'GET' | 'POST',
+        endpoint: string,
+        body?: Json,
+        extraHeaders?: HeaderMap
+    ): Promise<ApiResult> {
+        const init: RequestInit = {
             method,
-            headers
+            headers: {
+                Authorization: `Bearer ${this.#config.apiKey ?? ''}`,
+                'Content-Type': 'application/json',
+                ...extraHeaders
+            },
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
         };
+        if (body) init.body = JSON.stringify(body);
 
-        if (body) {
-            fetchOptions.body = JSON.stringify(body);
-        }
-
-        let response;
         try {
-            response = await fetch(url, fetchOptions);
-        } catch (error) {
-            // Network level errors
+            const response = await fetch(`${BASE_URL}${endpoint}`, init);
+            const text = await response.text();
             return {
-                success: false,
-                error: `Network Error: ${error.message}`,
-                isTemporary: true
-            };
-        }
-
-        let responseData;
-        const text = await response.text();
-        try {
-            responseData = text ? JSON.parse(text) : {};
-        } catch (e) {
-            responseData = { message: text };
-        }
-
-        if (!response.ok) {
-            return this._handleResendError(responseData, response.status, response.headers, body);
-        }
-
-        return { success: true, data: responseData };
-    }
-
-
-    /**
-     * Centralized error handler.
-     * @param {Object} errorBody
-     * @param {number} httpStatus
-     * @param {Headers} headers
-     * @param {Object} payloadContext
-     */
-    _handleResendError(errorBody, httpStatus, headers, payloadContext = null) {
-        // Resend error format matches: { name, message, statusCode }
-        // We use httpStatus as fallback if not in body.
-        const errorName = errorBody.name || errorBody.code || 'unknown_error';
-        const message = errorBody.message || 'An unknown error occurred.';
-
-        // Permanent errors (should NOT be retried)
-        const permanentErrors = [
-            'validation_error',
-            'missing_api_key',
-            'invalid_api_key',
-            'restricted_api_key',
-            'invalid_from_address',
-            'invalid_attachment',
-            'invalid_parameter',
-            'invalid_region',
-            'missing_required_field',
-            'not_found',
-            'method_not_allowed',
-            'invalid_access',
-            'security_error',
-            'concurrent_idempotent_requests' // Failover shield
-        ];
-
-        // Temporary errors (CAN be retried)
-        const temporaryErrors = [
-            'rate_limit_exceeded',
-            'daily_quota_exceeded',
-            'monthly_quota_exceeded',
-            'application_error',
-            'internal_server_error'
-        ];
-
-        let isTemporary = false;
-
-        // Check against known temporary errors or 5xx/429 status
-        if (temporaryErrors.includes(errorName) || [429, 500, 502, 503, 504].includes(httpStatus)) {
-            isTemporary = true;
-        }
-
-        // Explicitly force to permanent if known permanent error
-        if (permanentErrors.includes(errorName)) {
-            isTemporary = false;
-        }
-
-        const response = {
-            success: false,
-            error: `${errorName}: ${message}`,
-            isTemporary,
-            errorCode: errorName
-        };
-
-        // Handle Rate Limiting & Quota errors (429)
-        if (httpStatus === 429 || ['rate_limit_exceeded', 'daily_quota_exceeded', 'monthly_quota_exceeded'].includes(errorName)) {
-            let pauseDuration = 60; // Default 60s
-
-            if (errorName === 'daily_quota_exceeded') {
-                pauseDuration = 3600;
-            } else if (errorName === 'monthly_quota_exceeded') {
-                pauseDuration = 86400;
-            } else if (headers) {
-                const retryAfter = headers.get('Retry-After') || headers.get('retry-after');
-                if (retryAfter) {
-                    pauseDuration = parseInt(retryAfter, 10);
+                kind: 'response',
+                response: {
+                    ok: response.ok,
+                    status: response.status,
+                    headers: response.headers,
+                    data: parseJson(text)
                 }
-            }
-            response.pauseDuration = pauseDuration;
-        }
-
-        // Concurrent Idempotency (409) - Race Condition
-        // Return success to prevent failover/double-send.
-        if (errorName === 'concurrent_idempotent_requests') {
-            let generatedId = `concurrent-idempotency-${Date.now()}`;
-            if (payloadContext) {
-                const hash = crypto.createHash('sha256').update(JSON.stringify(payloadContext)).digest('hex').substring(0, 16);
-                generatedId = `concurrent_id_${hash}`;
-            }
-
-            return {
-                success: true,
-                id: generatedId,
-                message: 'Request in progress (Concurrent), Must be validated in your resend dashboard',
-                isTemporary: false
             };
+        } catch (error) {
+            return { kind: 'network-error', message: errorMessage(error) };
         }
-
-        // Invalid Idempotency (Duplicate with different payload)
-        if (errorName === 'invalid_idempotent_request') {
-            response.isTemporary = false;
-            response.message = 'Idempotency key is invalid';
-        }
-
-        return response;
     }
 
     /**
@@ -232,280 +160,279 @@ export default class ResendAdapter {
      * and if the sender domain is verified.
      * Ref: https://resend.com/docs/api-reference/domains/list-domains
      */
-    async validateConfig() {
-        try {
-            // 1. Check API Key/Domains
-            const result = await this._request('GET', '/domains');
+    async validateConfig(): Promise<ValidateResult> {
+        const result = await this.#request('GET', '/domains');
+        if (result.kind === 'network-error') return connectionFailed(`Network Error: ${result.message}`);
+        if (!result.response.ok) return connectionFailed(describeError(result.response.data));
 
-            if (!result.success) {
+        const domains = result.response.data['data'];
+        const senderDomain = this.#config.fromEmail?.split('@')[1];
+        if (senderDomain && Array.isArray(domains)) {
+            const domain = (domains as unknown[]).find(
+                (entry): entry is Json => isRecord(entry) && entry['name'] === senderDomain
+            );
+            if (!domain) {
                 return {
                     success: false,
-                    message: `Connection failed: ${result.error}`,
+                    message: `Domain "${senderDomain}" is not registered in your Resend account.`,
                     canValidate: true
                 };
             }
-
-            const domainsData = result.data.data; // Resend list returns { data: [] }
-
-            // 2. Validate sender domain is verified
-            const fromEmail = this.config.fromEmail;
-            if (fromEmail) {
-                const senderDomain = fromEmail.split('@')[1];
-
-                if (senderDomain && domainsData && Array.isArray(domainsData)) {
-                    const domain = domainsData.find(d => d.name === senderDomain);
-
-                    if (!domain) {
-                        return {
-                            success: false,
-                            message: `Domain "${senderDomain}" is not registered in your Resend account.`,
-                            canValidate: true
-                        };
-                    }
-
-                    if (domain.status !== 'verified') {
-                        return {
-                            success: false,
-                            message: `Domain "${senderDomain}" is not verified (status: ${domain.status}).`,
-                            canValidate: true
-                        };
-                    }
-                }
+            if (domain['status'] !== 'verified') {
+                return {
+                    success: false,
+                    message: `Domain "${senderDomain}" is not verified (status: ${String(domain['status'])}).`,
+                    canValidate: true
+                };
             }
-
-            return {
-                success: true,
-                message: 'Successfully connected to Resend. Domain is verified.',
-                canValidate: true
-            };
-        } catch (error) {
-            return {
-                success: false,
-                message: `Connection failed: ${error.message}`,
-                canValidate: true
-            };
         }
+
+        return {
+            success: true,
+            message: 'Successfully connected to Resend. Domain is verified.',
+            canValidate: true
+        };
     }
 
-    /**
-     * Checks if the service is reachable.
-     */
-    async healthCheck() {
-        try {
-            const result = await this._request('GET', '/domains');
-            if (!result.success) {
-                return 'UNHEALTHY';
-            }
-            return 'HEALTHY';
-        } catch (error) {
-            return 'UNHEALTHY';
-        }
+    /** Checks if the service is reachable. */
+    async healthCheck(): Promise<Health> {
+        const result = await this.#request('GET', '/domains');
+        return result.kind === 'response' && result.response.ok ? 'HEALTHY' : 'UNHEALTHY';
     }
 
     /**
      * Sends an email via Resend.
      * Ref: https://resend.com/docs/api-reference/emails/send-email
-     * @param {Object} params - { to, subject, body, data, idempotencyKey }
      */
-    async sendMail({ to, subject, body, data, idempotencyKey }) {
+    async sendMail({ to, subject, body, data, idempotencyKey }: SendParams): Promise<SendResult> {
+        let payload: Json;
         try {
-            const from = this.config.fromName
-                ? `"${this.config.fromName}" <${this.config.fromEmail}>`
-                : this.config.fromEmail;
-
-            // Prepare headers
-            const headers = (data && data.headers) ? { ...data.headers } : {};
-
-            // Prepare Tags
-            const tags = [];
-            if (data && data.tags && Array.isArray(data.tags)) {
-                tags.push(...data.tags.map(t => ({
-                    name: t.Name || t.name,
-                    value: t.Value || t.value
-                })));
-            }
-
-            // Ensure 'to' is a flat array of strings
-            const recipients = Array.isArray(to) ? to.flat() : [to];
-
-            const payload = {
-                from,
-                to: recipients,
-                subject,
-                html: body,
-                headers,
-                tags: tags.length > 0 ? tags : undefined
-            };
-
-            // Map standard email fields if present in data
-            if (data) {
-                if (data.text) payload.text = data.text;
-                if (data.cc) payload.cc = Array.isArray(data.cc) ? data.cc.flat() : [data.cc];
-                if (data.bcc) payload.bcc = Array.isArray(data.bcc) ? data.bcc.flat() : [data.bcc];
-                if (data.replyTo) payload.reply_to = data.replyTo;
-                // Fallback for Reply-To in headers if not in top-level data
-                else if (headers['Reply-To']) payload.reply_to = headers['Reply-To'];
-            }
-
-            if (data.attachments && Array.isArray(data.attachments)) {
-                payload.attachments = data.attachments.map(att => {
-                    // Security Check: Prevent local file access
-                    if (att.path && typeof att.path === 'string') {
-                        const lowerPath = att.path.toLowerCase();
-                        if (!lowerPath.startsWith('http://') && !lowerPath.startsWith('https://')) {
-                            const error = new Error('Security Error: Local file paths are not allowed. Use \'path\' or \'href\' with a valid URL.');
-                            error.code = 'E_SECURITY';
-                            error.responseCode = 553;
-                            throw error;
-                        }
-                    }
-                    return {
-                        filename: att.filename,
-                        content: att.content ? Buffer.from(att.content).toString('base64') : undefined,
-                        path: typeof att.path === 'string' ? att.path : undefined,
-                        content_id: att.contentId || att.content_id || att.cid || undefined,
-                    }
-                });
-            } else {
-                payload.attachments = [];
-            }
-
-
-            const requestOptions = {};
-            // Ref: https://resend.com/docs/api-reference/introduction#idempotency
-            if (idempotencyKey) {
-                const hashedKey = crypto.createHash('sha1').update(idempotencyKey).digest('hex');
-                requestOptions.headers = {
-                    'Idempotency-Key': hashedKey
-                };
-            }
-
-            const result = await this._request('POST', '/emails', payload, requestOptions);
-
-            if (!result.success) {
-                return result;
-            }
-
-            return {
-                success: true,
-                id: result.data.id,
-                response: result.data,
-                isTemporary: false
-            };
-
+            payload = this.#buildPayload(to, subject, body, data);
         } catch (error) {
-            return {
-                success: false,
-                error: `Unexpected Error: ${error.message}`,
-                isTemporary: true
-            };
+            if (error instanceof SecurityError) {
+                return { success: false, error: error.message, isTemporary: false, isLocalError: true };
+            }
+            return { success: false, error: `Unexpected Error: ${errorMessage(error)}`, isTemporary: false };
         }
+
+        // Ref: https://resend.com/docs/api-reference/introduction#idempotency
+        const extraHeaders: HeaderMap | undefined = idempotencyKey
+            ? { 'Idempotency-Key': createHash('sha1').update(idempotencyKey).digest('hex') }
+            : undefined;
+
+        const result = await this.#request('POST', '/emails', payload, extraHeaders);
+        if (result.kind === 'network-error') {
+            return { success: false, error: `Network Error: ${result.message}`, isTemporary: true };
+        }
+        const { response } = result;
+        if (!response.ok) return failure(response, payload);
+
+        const id = response.data['id'];
+        return {
+            success: true,
+            ...(typeof id === 'string' ? { id } : {}),
+            response: response.data,
+            isTemporary: false
+        };
+    }
+
+    #buildPayload(to: string, subject: string | undefined, body: string | undefined, data: Json): Json {
+        const { fromName, fromEmail } = this.#config;
+        const headers: Json = isRecord(data['headers']) ? { ...data['headers'] } : {};
+
+        const tags = Array.isArray(data['tags'])
+            ? (data['tags'] as unknown[]).filter(isRecord).map((tag) => ({
+                  name: tag['Name'] ?? tag['name'],
+                  value: tag['Value'] ?? tag['value']
+              }))
+            : [];
+
+        const payload: Json = {
+            from: fromName ? `"${fromName}" <${fromEmail ?? ''}>` : (fromEmail ?? ''),
+            to: toList(to),
+            subject,
+            html: body,
+            headers,
+            tags: tags.length > 0 ? tags : undefined
+        };
+
+        if (data['text']) payload['text'] = data['text'];
+        if (data['cc']) payload['cc'] = toList(data['cc']);
+        if (data['bcc']) payload['bcc'] = toList(data['bcc']);
+        if (data['replyTo']) payload['reply_to'] = data['replyTo'];
+        // Fallback for Reply-To in headers if not in top-level data
+        else if (headers['Reply-To']) payload['reply_to'] = headers['Reply-To'];
+
+        payload['attachments'] = Array.isArray(data['attachments'])
+            ? (data['attachments'] as unknown[]).filter(isRecord).map(toAttachment)
+            : [];
+
+        return payload;
     }
 
     /**
-     * Processes webhooks.
-     * Ref: https://resend.com/docs/dashboard/webhooks/introduction
-     * @param {Object} event - The webhook payload.
-     * @param {Object} headers - The webhook headers (useful for signature verification).
+     * Processes webhooks from Resend. Resend signs them with Svix.
+     * Ref: https://resend.com/docs/dashboard/webhooks/verify-webhooks-requests
+     *
+     * When `webhookSigningSecret` is set, a missing, wrong or old signature throws.
+     * When it is not set, the event is accepted without verification.
      */
-    async webhook(event, headers) {
-        // Validation: Check for signing secret
-        const signingSecret = this.config.webhookSigningSecret;
-
-        if (signingSecret) {
-            const svixId = headers['svix-id'];
-            const svixTimestamp = headers['svix-timestamp'];
-            const svixSignature = headers['svix-signature'];
-
-            if (!svixId || !svixTimestamp || !svixSignature) {
-                console.warn('Missing Svix headers for verification');
-                return null;
-            }
-
-            // Verify timestamp
-            const now = Math.floor(Date.now() / 1000);
-            if (Math.abs(now - svixTimestamp) > 300) {
-                console.warn('Webhook timestamp too old');
-                return null;
-            }
-
-            // Prepare content for signing
-            let payloadString = '';
-            if (typeof event === 'string') {
-                payloadString = event;
-            } else if (Buffer.isBuffer(event)) {
-                payloadString = event.toString('utf8');
-            } else {
-                // Fallback for object 
-                payloadString = JSON.stringify(event);
-            }
-
-            const signedContent = `${svixId}.${svixTimestamp}.${payloadString}`;
-
-            let secretBytes;
-            if (signingSecret.startsWith('whsec_')) {
-                secretBytes = Buffer.from(signingSecret.substring(6), 'base64');
-            } else {
-                secretBytes = Buffer.from(signingSecret, 'base64');
-            }
-
-            const signature = crypto
-                .createHmac('sha256', secretBytes)
-                .update(signedContent)
-                .digest('base64');
-
-            const signatures = svixSignature.split(' ');
-            const match = signatures.some(sig => {
-                const [scheme, val] = sig.split(',');
-                return scheme === 'v1' && val === signature;
-            });
-
-            if (!match) {
-                console.warn('Invalid webhook signature');
-                return null;
-            }
+    webhook(
+        event: unknown,
+        headers: Record<string, string | string[] | undefined>,
+        rawBody?: Buffer
+    ): Promise<WebhookResult> {
+        try {
+            const secret = this.#config.webhookSigningSecret;
+            if (secret) verifySignature(secret, headers, rawBody);
+            return Promise.resolve(mapEvent(event));
+        } catch (error) {
+            return Promise.reject(error instanceof Error ? error : new Error('Webhook rejected'));
         }
+    }
+}
 
-        const type = event.type;
-        const data = event.data;
+type HeaderMap = Record<string, string>;
 
-        // Map Resend events to ThorMail standardized events
-        // ACCEPTED, DELIVERED, OPENED, CLICKED, HARD-REJECT (Bounced), SOFT-REJECT (Temporary Fail), COMPLAINED, UNSUBSCRIBED
+class SecurityError extends Error {}
 
-        let eventStatus = null;
+function isRecord(value: unknown): value is Json {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-        switch (type) {
-            case 'email.sent':
-                // Informational event - email is sent but may not be delivered.
-                // Not a final status, so we ignore it.
-                return null;
-                break;
-            case 'email.delivered':
-                eventStatus = 'DELIVERED';
-                break;
-            case 'email.delivery_delayed':
-                // Informational event - email is delayed but may still be delivered.
-                // Not a final status, so we ignore it.
-                return null;
-            case 'email.bounced':
-                eventStatus = 'HARD-REJECT';
-                break;
-            case 'email.complained':
-                eventStatus = 'COMPLAINED';
-                break;
-            case 'email.clicked':
-                eventStatus = 'CLICKED';
-                break;
-            case 'email.opened':
-                eventStatus = 'OPENED';
-                break;
-            default:
-                return null;
-        }
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
 
+function parseJson(text: string): Json {
+    if (!text) return {};
+    try {
+        const parsed: unknown = JSON.parse(text);
+        return isRecord(parsed) ? parsed : { message: text };
+    } catch {
+        return { message: text };
+    }
+}
+
+function connectionFailed(reason: string): ValidateResult {
+    return { success: false, message: `Connection failed: ${reason}`, canValidate: true };
+}
+
+/** `name: message` of an error body of Resend: `{ name, message, statusCode }`. */
+function describeError(body: Json): string {
+    const name = stringOr(body['name'] ?? body['code'], 'unknown_error');
+    return `${name}: ${stringOr(body['message'], 'An unknown error occurred.')}`;
+}
+
+function stringOr(value: unknown, fallback: string): string {
+    return typeof value === 'string' && value ? value : fallback;
+}
+
+/** A recipient list can be a text, a list or a list of lists. */
+function toList(value: unknown): unknown[] {
+    return Array.isArray(value) ? (value as unknown[]).flat() : [value];
+}
+
+/** Attachments can only be downloaded from a web address: a local path would read a file of the server. */
+function toAttachment(attachment: Json): Json {
+    const path = attachment['path'];
+    if (typeof path === 'string' && !/^https?:\/\//i.test(path)) {
+        throw new SecurityError(
+            "Security Error: Local file paths are not allowed. Use 'path' or 'href' with a valid URL."
+        );
+    }
+    const content = attachment['content'];
+    return {
+        filename: attachment['filename'],
+        content: typeof content === 'string' && content ? Buffer.from(content).toString('base64') : undefined,
+        path: typeof path === 'string' ? path : undefined,
+        content_id: attachment['contentId'] || attachment['content_id'] || attachment['cid'] || undefined
+    };
+}
+
+/**
+ * A Resend error becomes a result. Only a rate limit (429) or a server error (5xx) can be tried again.
+ * Any other answer of Resend ends the job.
+ */
+function failure(response: ApiResponse, payload: Json): SendResult {
+    const { status, data } = response;
+    const errorName = stringOr(data['name'] ?? data['code'], 'unknown_error');
+
+    // Two sends with the same key at the same time: the first one is in progress, so another send would be a duplicate.
+    if (errorName === 'concurrent_idempotent_requests') {
+        const hash = createHash('sha256').update(JSON.stringify(payload)).digest('hex').substring(0, 16);
         return {
-            status: eventStatus,
-            messageId: data.email_id
+            success: true,
+            id: `concurrent_id_${hash}`,
+            message: 'Request in progress (Concurrent), Must be validated in your resend dashboard',
+            isTemporary: false
         };
     }
+
+    const result: SendResult = {
+        success: false,
+        error: describeError(data),
+        isTemporary: status === 429 || status >= 500,
+        errorCode: errorName
+    };
+
+    if (status === 429) {
+        result.pauseDuration = pauseSeconds(errorName, response.headers);
+    }
+    if (errorName === 'invalid_idempotent_request') {
+        result.message = 'Idempotency key is invalid';
+    }
+    return result;
+}
+
+function pauseSeconds(errorName: string, headers: Headers): number {
+    if (errorName === 'daily_quota_exceeded') return DAILY_QUOTA_PAUSE_SECONDS;
+    if (errorName === 'monthly_quota_exceeded') return MONTHLY_QUOTA_PAUSE_SECONDS;
+    const retryAfter = Number.parseInt(headers.get('Retry-After') ?? '', 10);
+    return Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : DEFAULT_PAUSE_SECONDS;
+}
+
+function headerValue(headers: Record<string, string | string[] | undefined>, name: string): string | undefined {
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === name) return Array.isArray(value) ? value.join(' ') : value;
+    }
+    return undefined;
+}
+
+/** Verifies the Svix signature over the raw body: `HMAC-SHA256(secret, "<id>.<timestamp>.<body>")`. Throws when it is not valid. */
+function verifySignature(
+    secret: string,
+    headers: Record<string, string | string[] | undefined>,
+    rawBody: Buffer | undefined
+): void {
+    const id = headerValue(headers, 'svix-id');
+    const timestamp = headerValue(headers, 'svix-timestamp');
+    const signatures = headerValue(headers, 'svix-signature');
+    if (!id || !timestamp || !signatures) throw new Error('Missing webhook signature headers');
+    if (!rawBody) throw new Error('Webhook signature cannot be verified without the raw body');
+
+    const seconds = Number(timestamp);
+    if (!Number.isFinite(seconds) || Math.abs(Date.now() / 1000 - seconds) > WEBHOOK_TOLERANCE_SECONDS) {
+        throw new Error('Webhook timestamp is outside the allowed time window');
+    }
+
+    const key = Buffer.from(secret.startsWith('whsec_') ? secret.slice(6) : secret, 'base64');
+    const expected = createHmac('sha256', key).update(`${id}.${timestamp}.`).update(rawBody).digest();
+
+    const valid = signatures.split(' ').some((entry) => {
+        const [scheme, value] = entry.split(',');
+        if (scheme !== 'v1' || !value) return false;
+        const received = Buffer.from(value, 'base64');
+        return received.length === expected.length && timingSafeEqual(received, expected);
+    });
+    if (!valid) throw new Error('Invalid webhook signature');
+}
+
+/** Maps a Resend event to a ThorMail status. Returns null for the events that are not mapped. */
+function mapEvent(event: unknown): WebhookResult {
+    if (!isRecord(event) || typeof event['type'] !== 'string') return null;
+    const status = EVENT_STATUS.get(event['type']);
+    const data = event['data'];
+    if (!status || !isRecord(data) || typeof data['email_id'] !== 'string') return null;
+    return { status, messageId: data['email_id'] };
 }
