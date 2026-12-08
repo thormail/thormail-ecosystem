@@ -5,5 +5,5 @@
     "access": "public",
     "baseBranch": "main",
     "updateInternalDependencies": "patch",
-    "ignore": ["@thormail/tooling"]
+    "ignore": ["@thormail/tooling", "@thormail/scripts", "@thormail/integration"]
 }
