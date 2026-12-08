@@ -460,8 +460,10 @@ export default class SESAdapter {
             throw new Error(`Invalid SNS message: ${reason}`);
         };
 
+        // Anybody can sign a message with a topic of their own, so the topic of ours must be known.
         const topicArn = this.#config.snsTopicArn?.trim();
-        if (topicArn && notification.TopicArn !== topicArn) reject('unexpected topic');
+        if (!topicArn) return reject('set the SNS topic ARN to verify the signature');
+        if (notification.TopicArn !== topicArn) return reject('unexpected topic');
 
         const signature = asString(notification.Signature);
         const certificateUrl = asString(notification.SigningCertURL);
@@ -631,7 +633,7 @@ export default class SESAdapter {
     async _downloadAttachment(url: string): Promise<{ buffer: Buffer; contentType: string }> {
         let response: Response;
         try {
-            response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+            response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error' });
         } catch (error) {
             const reason = error instanceof Error ? error.name : 'error';
             throw new AdapterError(`Failed to download attachment: ${reason}`, { temporary: true });
@@ -644,7 +646,7 @@ export default class SESAdapter {
         }
 
         const contentType = response.headers.get('content-type') ?? 'application/octet-stream';
-        return { buffer: Buffer.from(await response.arrayBuffer()), contentType };
+        return { buffer: await readLimited(response), contentType };
     }
 
     /** Validates that a URL is a remote HTTP/HTTPS URL (security check). */
@@ -665,7 +667,7 @@ export default class SESAdapter {
         return Buffer.from(value, 'base64').toString('base64') === value;
     }
 
-    /** Builds a raw MIME message with attachments. */
+    /** Builds a raw MIME message with attachments. A line break in any header would add headers of its own. */
     _buildRawMimeMessage({
         from,
         to,
@@ -684,16 +686,16 @@ export default class SESAdapter {
 
         let mimeMessage = '';
 
-        mimeMessage += `From: ${from}\r\n`;
-        mimeMessage += `To: ${to}\r\n`;
-        if (cc) mimeMessage += `Cc: ${cc}\r\n`;
-        if (bcc) mimeMessage += `Bcc: ${bcc}\r\n`;
-        if (replyTo) mimeMessage += `Reply-To: ${replyTo}\r\n`;
+        mimeMessage += `From: ${headerText(from)}\r\n`;
+        mimeMessage += `To: ${headerText(to)}\r\n`;
+        if (cc) mimeMessage += `Cc: ${headerText(cc)}\r\n`;
+        if (bcc) mimeMessage += `Bcc: ${headerText(bcc)}\r\n`;
+        if (replyTo) mimeMessage += `Reply-To: ${headerText(replyTo)}\r\n`;
         mimeMessage += `Subject: =?UTF-8?B?${Buffer.from(subject).toString('base64')}?=\r\n`;
         mimeMessage += `MIME-Version: 1.0\r\n`;
 
         for (const [key, value] of Object.entries(headers)) {
-            mimeMessage += `${key}: ${value}\r\n`;
+            mimeMessage += `${headerText(key)}: ${headerText(value)}\r\n`;
         }
 
         const hasAttachments = attachments.length > 0;
@@ -725,10 +727,10 @@ export default class SESAdapter {
 
         for (const img of inlineImages) {
             mimeMessage += `--${boundary}\r\n`;
-            mimeMessage += `Content-Type: ${img.contentType}\r\n`;
+            mimeMessage += `Content-Type: ${headerText(img.contentType)}\r\n`;
             mimeMessage += `Content-Transfer-Encoding: base64\r\n`;
-            mimeMessage += `Content-ID: <${img.cid}>\r\n`;
-            mimeMessage += `Content-Disposition: inline; filename="${img.filename}"\r\n\r\n`;
+            mimeMessage += `Content-ID: <${headerText(img.cid ?? '')}>\r\n`;
+            mimeMessage += `Content-Disposition: inline; filename="${headerText(img.filename)}"\r\n\r\n`;
             mimeMessage += `${this._wrapBase64(img.content)}\r\n`;
         }
 
@@ -737,9 +739,9 @@ export default class SESAdapter {
         if (hasAttachments) {
             for (const att of attachments) {
                 mimeMessage += `--${mixedBoundary}\r\n`;
-                mimeMessage += `Content-Type: ${att.contentType}; name="${att.filename}"\r\n`;
+                mimeMessage += `Content-Type: ${headerText(att.contentType)}; name="${headerText(att.filename)}"\r\n`;
                 mimeMessage += `Content-Transfer-Encoding: base64\r\n`;
-                mimeMessage += `Content-Disposition: attachment; filename="${att.filename}"\r\n\r\n`;
+                mimeMessage += `Content-Disposition: attachment; filename="${headerText(att.filename)}"\r\n\r\n`;
                 mimeMessage += `${this._wrapBase64(att.content)}\r\n`;
             }
             mimeMessage += `--${mixedBoundary}--\r\n`;
@@ -766,4 +768,34 @@ export default class SESAdapter {
         }
         return sanitized || 'attachment';
     }
+}
+
+/** The largest file that the adapter downloads for one attachment. */
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+/** A header value cannot have line breaks: they would end the header and start another one. */
+function headerText(value: string): string {
+    if (/[\r\n]/.test(value)) {
+        throw new AdapterError('Security Error: A header or an address has a line break.', { code: 'E_SECURITY' });
+    }
+    return value;
+}
+
+/** Reads the body of an answer, and stops when it is larger than the limit. */
+async function readLimited(response: Response): Promise<Buffer> {
+    const tooLarge = (): AdapterError =>
+        new AdapterError(`Attachment is larger than ${String(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB.`, {
+            temporary: false
+        });
+    if (Number(response.headers.get('content-length')) > MAX_ATTACHMENT_BYTES) throw tooLarge();
+    if (!response.body) return Buffer.alloc(0);
+
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        size += chunk.byteLength;
+        if (size > MAX_ATTACHMENT_BYTES) throw tooLarge();
+        chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
 }

@@ -35,7 +35,7 @@ tags: release, npm, changesets, provenance
 - The workflow authenticates with **npm Trusted Publishing** (OIDC). There is no `NPM_TOKEN`. Each package has the workflow of this repository set as its trusted publisher in npmjs.com, by the owner of the npm account.
 - Every version has **provenance**.
 - The build and the tests run in the same workflow, before publishing.
-- The npm account that owns the packages is `thormail` (or `jodacame`): the core marks those publishers as verified.
+- The npm account that owns the packages is `thormail`: the core marks that publisher as verified.
 - A published version is never replaced. A bad version is fixed with a new one and `npm deprecate`.
 - A major version needs a note that says what breaks and how to migrate.
 

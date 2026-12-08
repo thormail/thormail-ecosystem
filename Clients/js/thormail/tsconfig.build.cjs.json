@@ -1,6 +1,7 @@
 {
     "extends": "../../../tsconfig.base.json",
     "compilerOptions": {
+        "inlineSources": true,
         "rootDir": "src",
         "outDir": "dist/cjs",
         "module": "CommonJS",

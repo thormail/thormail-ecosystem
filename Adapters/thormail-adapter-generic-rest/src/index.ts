@@ -213,7 +213,8 @@ export default class GenericRestAdapter {
                 isTemporary: false
             };
         } catch (error) {
-            return { success: false, error: `Unexpected Error: ${errorMessage(error)}`, isTemporary: true };
+            // A fault that is not a network error or a timeout would fail again, so ThorMail must not retry it.
+            return { success: false, error: `Unexpected Error: ${errorMessage(error)}`, isTemporary: false };
         }
     }
 

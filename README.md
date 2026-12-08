@@ -32,11 +32,11 @@ Install one from the dashboard, in **Adapters > Repository**, or write your own.
 | Provider | Package | Sends | Delivery notices (webhooks) |
 |---|---|---|---|
 | SMTP | [`thormail-adapter-smtp`](Adapters/thormail-adapter-smtp) | Email | None: SMTP has no webhooks |
-| Amazon SES | [`thormail-adapter-ses`](Adapters/thormail-adapter-ses) | Email | Amazon SNS, with signature check |
+| Amazon SES | [`thormail-adapter-ses`](Adapters/thormail-adapter-ses) | Email | Amazon SNS, with an optional signature check |
 | Resend | [`thormail-adapter-resend`](Adapters/thormail-adapter-resend) | Email | Svix signature |
 | Mandrill (Mailchimp Transactional) | [`thormail-adapter-mandrill-email`](Adapters/thormail-adapter-mandrill-email) | Email | HMAC signature |
 | OneSignal | [`thormail-adapter-onesignal`](Adapters/thormail-adapter-onesignal) | Email | Shared header token |
-| Telegram | [`thormail-adapter-telegram`](Adapters/thormail-adapter-telegram) | `TELEGRAM` messages | Secret token |
+| Telegram | [`thormail-adapter-telegram`](Adapters/thormail-adapter-telegram) | `TELEGRAM` messages | None (only an optional secret-token check) |
 | Any HTTP API | [`thormail-adapter-generic-rest`](Adapters/thormail-adapter-generic-rest) | `REST` messages | None |
 
 Each package has its own README with its fields, its behavior and its limits. An adapter that sends another kind of message sets its `type`, and ThorMail routes the messages of that type to it. Learn more in the [adapter guide of the core](https://github.com/thormail/thormail/blob/main/docs/guides/adapters/write-an-adapter.md).

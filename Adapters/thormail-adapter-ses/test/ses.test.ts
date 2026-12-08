@@ -339,7 +339,7 @@ test('a valid SNS signature is accepted (versions 1 and 2, string switch)', asyn
 
 test('a wrong, changed or missing SNS signature throws', async () => {
     mockCertificate();
-    const adapter = new SESAdapter(config({ verifySnsSignature: true }));
+    const adapter = new SESAdapter(config({ verifySnsSignature: true, snsTopicArn: TOPIC }));
     const signed = sign(notification({ eventType: 'Delivery', mail }));
 
     const tampered = { ...signed, Message: JSON.stringify({ eventType: 'Complaint', mail }) };
@@ -352,7 +352,7 @@ test('a wrong, changed or missing SNS signature throws', async () => {
 
 test('a stale or future SNS timestamp throws', async () => {
     mockCertificate();
-    const adapter = new SESAdapter(config({ verifySnsSignature: true }));
+    const adapter = new SESAdapter(config({ verifySnsSignature: true, snsTopicArn: TOPIC }));
     const message = { eventType: 'Delivery', mail };
     const old = new Date(Date.now() - 48 * 3600_000).toISOString();
     const future = new Date(Date.now() + 3600_000).toISOString();
@@ -362,7 +362,7 @@ test('a stale or future SNS timestamp throws', async () => {
 
 test('a certificate address that is not Amazon SNS is refused before any request', async () => {
     const fetchMock = mockCertificate();
-    const adapter = new SESAdapter(config({ verifySnsSignature: true }));
+    const adapter = new SESAdapter(config({ verifySnsSignature: true, snsTopicArn: TOPIC }));
     const message = { eventType: 'Delivery', mail };
     const bad = [
         'http://sns.us-east-1.amazonaws.com/cert.pem',
@@ -388,7 +388,7 @@ test('a notification from another topic throws when a topic is set', async () =>
 
 test('a failed certificate download throws', async () => {
     mock.method(globalThis, 'fetch', () => Promise.resolve(new Response('', { status: 500 })));
-    const adapter = new SESAdapter(config({ verifySnsSignature: true }));
+    const adapter = new SESAdapter(config({ verifySnsSignature: true, snsTopicArn: TOPIC }));
     const body = sign(
         notification(
             { eventType: 'Delivery', mail },
@@ -396,4 +396,53 @@ test('a failed certificate download throws', async () => {
         )
     );
     await assert.rejects(adapter.webhook(body), /certificate/);
+});
+
+test('SNS verification without a topic is refused, because anybody can sign with their own topic', async () => {
+    mockCertificate();
+    const adapter = new SESAdapter(config({ verifySnsSignature: true }));
+    await assert.rejects(adapter.webhook(sign(notification({ eventType: 'Delivery', mail }))), /topic ARN/);
+});
+
+test('a line break in a header, an address or a file name is refused, so no header can be added', async () => {
+    const adapter = new SESAdapter(config());
+    const attachments = [{ filename: 'a.txt', content: 'x' }];
+    const attacks: Record<string, unknown>[] = [
+        { attachments, headers: { 'X-A': 'ok\r\nBcc: spy@example.com' } },
+        { attachments, headers: { 'X-A\r\nBcc': 'spy@example.com' } },
+        { attachments, cc: 'a@example.com\r\nBcc: spy@example.com' },
+        { attachments: [{ filename: 'a.png', content: 'x', cid: 'c>\r\nBcc: spy@example.com' }] }
+    ];
+    for (const data of attacks) {
+        const result = await adapter.sendMail({ ...params, data });
+        assert.equal(result.success, false, JSON.stringify(data));
+        assert.equal(result.isTemporary, false);
+        assert.equal(ses.calls().length, 0, `reached SES: ${JSON.stringify(data)}`);
+    }
+});
+
+test('a line break in a file name is cleaned, so it cannot add a header', async () => {
+    ses.on(SendEmailCommand).resolves({ MessageId: 'msg-4' });
+    const data = { attachments: [{ filename: 'a\r\nBcc: spy@example.com.txt', content: 'x' }] };
+    assert.equal((await new SESAdapter(config()).sendMail({ ...params, data })).success, true);
+    const raw = (sentInput().Content as { Raw: { Data: Buffer } }).Raw.Data.toString();
+    assert.doesNotMatch(raw, /\r\nBcc:/);
+});
+
+test('an attachment that is too large is refused, and redirects are not followed', async () => {
+    const adapter = new SESAdapter(config());
+    const data = { attachments: [{ filename: 'big', path: 'https://files.example.com/big' }] };
+
+    const declared = mock.method(globalThis, 'fetch', () =>
+        Promise.resolve(new Response('x', { headers: { 'content-length': String(50 * 1024 * 1024) } }))
+    );
+    const refused = await adapter.sendMail({ ...params, data });
+    assert.equal(refused.success, false);
+    assert.equal(refused.isTemporary, false);
+    assert.equal((declared.mock.calls[0]?.arguments[1] as RequestInit).redirect, 'error');
+
+    mock.restoreAll();
+    mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(Buffer.alloc(11 * 1024 * 1024))));
+    assert.equal((await adapter.sendMail({ ...params, data })).success, false);
+    assert.equal(ses.calls().length, 0);
 });

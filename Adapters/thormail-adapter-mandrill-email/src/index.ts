@@ -496,7 +496,8 @@ export default class MandrillEmailAdapter {
             if (error instanceof DownloadError) {
                 return { success: false, error: error.message, isTemporary: error.isTemporary };
             }
-            return { success: false, error: `Unexpected Error: ${errorMessage(error)}`, isTemporary: true };
+            // A fault that is not a network error or a timeout would fail again, so ThorMail must not retry it.
+            return { success: false, error: `Unexpected Error: ${errorMessage(error)}`, isTemporary: false };
         }
     }
 

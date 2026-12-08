@@ -55,7 +55,7 @@ The workflow builds the packages and publishes the ones whose version changed, w
 
 ## One-time setup in npm
 
-The owner of the npm account does this. The account must be one that the ThorMail core marks as verified (`VERIFIED_PUBLISHERS` in the core).
+The owner of the npm account does this. The account is `thormail`, one of the publishers that the ThorMail core marks as verified (`VERIFIED_PUBLISHERS` in the core).
 
 1. A package that does not exist yet needs its **first version published once** from the npm account (`npm publish --access public` from the built package folder). Trusted Publishing can only be set for a package that exists.
 2. For **each package**, open `https://www.npmjs.com/package/<name>/access` and go to **Trusted Publisher**.
@@ -70,6 +70,7 @@ The owner of the npm account does this. The account must be one that the ThorMai
 ## What can go wrong
 
 - **`E404` or "not authorized" when publishing:** the trusted publisher of that package is missing or has another workflow name. Check step 3 of the setup.
+- **The checks do not run on the version pull request:** GitHub does not start workflows for a pull request that the default `GITHUB_TOKEN` opens. If `pnpm check` is a required status, close and reopen the pull request, or give the release workflow a token of a GitHub App.
 - **The version PR does not open:** there are no changesets on `main`. Check `.changeset/`.
 - **A bad version is out:** never replace it. Publish a fix with a new changeset and run `npm deprecate <name>@<version> "reason"`.
 - **First release:** watch the workflow run. If npm refuses the OIDC identity when it is called through `pnpm`, publish with `npm` in the workflow instead, and change this guide.

@@ -32,7 +32,7 @@ In your ThorMail dashboard, navigate to **Connections** and select **Amazon SES*
 * **Adapter Name**: Internal name for this adapter instance.
 * **Custom Endpoint**: Optional custom endpoint URL. Leave empty to use default. Useful for AWS-compatible alternatives or testing with local development (e.g., LocalStack).
 * **Verify SNS signatures**: Check the Amazon SNS signature of every webhook notification. Off by default, so existing installations keep working. **Turn it on** once your SNS topic sends to ThorMail.
-* **SNS Topic ARN**: With signature checks on, accept only notifications from this topic.
+* **SNS Topic ARN**: Required when signature checks are on. Only notifications from this topic are accepted.
 
 ## Features
 
@@ -109,7 +109,7 @@ SNS asks you to confirm a new subscription. The adapter never opens that address
 * **Timeouts:** every request to SES, and every attachment download, gives up after 20 seconds, before the 30 seconds that ThorMail allows. The AWS SDK does not retry by itself: ThorMail does the retries.
 * **Retries:** a network error, a timeout, a throttling answer (`ThrottlingException`, `TooManyRequestsException`, `LimitExceededException`, HTTP `429`) and any `5xx` answer are temporary, so ThorMail tries again or uses another adapter. Any other answer of SES ends the message. A throttling answer also pauses the adapter for the `Retry-After` seconds, or 60 seconds if there is none.
 * **Idempotency:** SES has no idempotency key. The `idempotencyKey` is sent as the `ThorMail-Idempotency-Key` tag (and as the `X-ThorMail-Idempotency-Key` header in messages with attachments), so you can find the message, but SES does not remove duplicates.
-* **Webhook signature:** Amazon SNS signs every message. With **Verify SNS signatures** on, the adapter checks the signature (versions 1 and 2) with the public certificate of SNS. The certificate must come from `https://sns.<region>.amazonaws.com`, it is downloaded with a 5 second timeout, and messages older than 24 hours are refused. A wrong or missing signature makes ThorMail answer `400`. With the switch off the events are accepted without a check, so **turn it on, and set the topic ARN**. Anyone can create an SNS topic that is correctly signed by Amazon, so the topic ARN is what proves that the message comes from your account.
+* **Webhook signature:** Amazon SNS signs every message. With **Verify SNS signatures** on, the adapter checks the signature (versions 1 and 2) with the public certificate of SNS. The certificate must come from `https://sns.<region>.amazonaws.com`, it is downloaded with a 5 second timeout, and messages older than 24 hours are refused. A wrong or missing signature makes ThorMail answer `400`. Attachments are downloaded only from `http` or `https`, without following redirects and up to 10 MB each, and a line break in a header, an address or a file name is refused. With the switch off the events are accepted without a check, so **turn it on, and set the topic ARN**. With the switch on and no topic ARN, every notice is refused. Anyone can create an SNS topic that is correctly signed by Amazon, so the topic ARN is what proves that the message comes from your account.
 * **Attachments:** only web addresses (`http` or `https`) are accepted. A local path is refused.
 
 This adapter is maintained by the ThorMail project and is not endorsed by Amazon Web Services.

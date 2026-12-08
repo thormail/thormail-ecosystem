@@ -2,7 +2,7 @@
 
 ## Report a problem
 
-Do not open a public issue. In the GitHub page of this repository, open **Security** and choose **Report a vulnerability**. Only the maintainers can read it. You can also write to <security@thormail.io>.
+Do not open a public issue. In the GitHub page of this repository, open **Security** and choose **Report a vulnerability**. Only the maintainers can read it.
 
 Write the package and version, what somebody could do, and the steps to see it. Use your own installation and invented data, and never send real credentials.
 
