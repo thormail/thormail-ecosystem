@@ -1,19 +1,158 @@
-import crypto from 'crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type {
+    AdapterMetadata,
+    ConfigField,
+    Health,
+    SendParams,
+    SendResult,
+    ValidateResult,
+    WebhookEvent,
+    WebhookResult,
+    WebhookStatus
+} from '@thormail/tooling/adapter-types';
 
 /**
  * Mandrill Email Adapter for ThorMail
- * 
+ *
  * Sends transactional emails via Mailchimp's Mandrill Transactional API.
- * 
+ *
  * API Reference: https://mailchimp.com/developer/transactional/api/messages/send-new-message/
  * Webhooks: https://mailchimp.com/developer/transactional/docs/webhooks/
  */
+
+const BASE_URL = 'https://mandrillapp.com/api/1.0';
+/** ThorMail stops waiting at 30 seconds, so every request gives up before. */
+const REQUEST_TIMEOUT_MS = 20_000;
+/** Pause after a rate limit when Mandrill sends no Retry-After header. */
+const DEFAULT_PAUSE_SECONDS = 60;
+
+/** Errors where a new try cannot work. Ref: https://mailchimp.com/developer/transactional/docs/error-glossary/ */
+const PERMANENT_ERRORS = new Set([
+    'ValidationError',
+    'Invalid_Key',
+    'Invalid_Reject',
+    'Unknown_Message',
+    'Unknown_Template',
+    'Unknown_Subaccount',
+    'Unknown_Sender',
+    'Unknown_Url',
+    'Unknown_TrackingDomain',
+    'Unknown_Webhook',
+    'Unknown_InboundDomain',
+    'Unknown_InboundRoute',
+    'Unknown_Export',
+    'Invalid_CustomDNS',
+    'Invalid_CustomDNSPending',
+    'Invalid_Sender',
+    'Invalid_Template',
+    'Invalid_Tag_Name'
+]);
+/** Errors that Mandrill names as passing problems. */
+const TEMPORARY_ERRORS = new Set(['GeneralError', 'ServiceUnavailable']);
+
+/** Mandrill event types and the status of the ThorMail core. Other events are ignored. */
+const STATUS_MAP: Record<string, WebhookStatus> = {
+    hard_bounce: 'HARD-REJECT',
+    soft_bounce: 'SOFT-REJECT',
+    delivered: 'DELIVERED',
+    open: 'OPENED',
+    click: 'CLICKED',
+    spam: 'COMPLAINED',
+    reject: 'HARD-REJECT'
+};
+
+export interface MandrillConfig {
+    apiKey?: string;
+    fromEmail?: string;
+    fromName?: string;
+    subaccount?: string;
+    webhookKey?: string;
+    webhookUrl?: string;
+    custom_name?: string;
+}
+
+type Json = Record<string, unknown>;
+
+type RequestResult = { ok: true; data: unknown } | { ok: false; failure: SendResult };
+
+interface SecurityError extends Error {
+    code: 'E_SECURITY';
+}
+
+/** The download of an attachment failed. */
+class DownloadError extends Error {
+    readonly isTemporary: boolean;
+    constructor(message: string, isTemporary: boolean) {
+        super(message);
+        this.isTemporary = isTemporary;
+    }
+}
+
+function isRecord(value: unknown): value is Json {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+/** A value that can be one address or a list of them. */
+function toList(value: unknown): unknown[] {
+    return Array.isArray(value) ? value.flat() : [value];
+}
+
+function isBase64(value: string): boolean {
+    return Buffer.from(value, 'base64').toString('base64') === value;
+}
+
+/** Attachments can only be downloaded from a web address: a local path would read a file of the server. */
+function checkAttachmentUrl(url: unknown): string {
+    if (typeof url !== 'string') {
+        throw Object.assign(new Error('Security Error: Attachment URL must be a string.'), {
+            code: 'E_SECURITY' as const,
+            responseCode: 553
+        });
+    }
+    const lower = url.toLowerCase();
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+        throw Object.assign(
+            new Error('Security Error: Local file paths are not allowed. Use a valid HTTP/HTTPS URL.'),
+            {
+                code: 'E_SECURITY' as const,
+                responseCode: 553
+            }
+        );
+    }
+    return url;
+}
+
+function isSecurityError(error: unknown): error is SecurityError {
+    return error instanceof Error && (error as { code?: unknown }).code === 'E_SECURITY';
+}
+
+/** Seconds of the Retry-After header, when it is a number. */
+function retryAfterSeconds(header: string | null): number | undefined {
+    if (header === null) return undefined;
+    const seconds = Number(header);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
+}
+
+function headerValue(headers: Record<string, string | string[] | undefined>, name: string): string | undefined {
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() !== name) continue;
+        return Array.isArray(value) ? value[0] : value;
+    }
+    return undefined;
+}
+
 export default class MandrillEmailAdapter {
+    readonly #config: MandrillConfig;
+
     /**
      * Defines the configuration form schema for the frontend.
      * Ref: https://mailchimp.com/developer/transactional/docs/authentication/
      */
-    static getConfigSchema() {
+    static getConfigSchema(): ConfigField[] {
         return [
             {
                 name: 'apiKey',
@@ -81,10 +220,8 @@ export default class MandrillEmailAdapter {
         ];
     }
 
-    /**
-     * Defines adapter metadata for the registry.
-     */
-    static getMetadata() {
+    /** Defines adapter metadata for the registry. */
+    static getMetadata(): AdapterMetadata {
         return {
             name: 'Mandrill Email',
             description: 'Send transactional emails via Mailchimp Mandrill API.',
@@ -92,128 +229,70 @@ export default class MandrillEmailAdapter {
         };
     }
 
-    /**
-     * @param {Object} config - Configuration from getConfigSchema
-     */
-    constructor(config) {
-        this.config = config;
-        this.baseUrl = 'https://mandrillapp.com/api/1.0';
+    /** The constructor makes no network calls. */
+    constructor(config: MandrillConfig) {
+        this.#config = config;
     }
 
     /**
-     * Internal helper to make HTTP requests to Mandrill API.
-     * Mandrill uses POST for all endpoints with the API key in the body.
+     * Makes a request to the Mandrill API. Mandrill uses POST for all endpoints, with the API key in the body.
      * Ref: https://mailchimp.com/developer/transactional/docs/fundamentals/
      */
-    async _request(endpoint, body = {}) {
-        const url = `${this.baseUrl}${endpoint}`;
-
-        // Mandrill requires API key in the request body
-        const payload = {
-            key: this.config.apiKey,
-            ...body
-        };
-
-        const fetchOptions = {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(payload)
-        };
-
-        let response;
+    async #request(endpoint: string, body: Json = {}): Promise<RequestResult> {
+        let response: Response;
         try {
-            response = await fetch(url, fetchOptions);
+            response = await fetch(`${BASE_URL}${endpoint}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key: this.#config.apiKey, ...body }),
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+            });
         } catch (error) {
-            // Network level errors
+            // Network errors and timeouts can be tried again.
             return {
-                success: false,
-                error: `Network Error: ${error.message}`,
-                isTemporary: true
+                ok: false,
+                failure: { success: false, error: `Network Error: ${errorMessage(error)}`, isTemporary: true }
             };
         }
 
-        let responseData;
-        const text = await response.text();
+        let data: unknown;
         try {
-            responseData = text ? JSON.parse(text) : {};
-        } catch (e) {
-            responseData = { message: text };
+            const text = await response.text();
+            try {
+                data = text ? JSON.parse(text) : {};
+            } catch {
+                data = { message: text };
+            }
+        } catch (error) {
+            return {
+                ok: false,
+                failure: { success: false, error: `Network Error: ${errorMessage(error)}`, isTemporary: true }
+            };
         }
 
-        if (!response.ok || responseData.status === 'error') {
-            return this._handleMandrillError(responseData, response.status);
+        if (!response.ok || (isRecord(data) && data['status'] === 'error')) {
+            return { ok: false, failure: this.#failure(isRecord(data) ? data : {}, response) };
         }
-
-        return { success: true, data: responseData };
+        return { ok: true, data };
     }
 
     /**
-     * Centralized error handler for Mandrill API errors.
-     * Ref: https://mailchimp.com/developer/transactional/docs/error-glossary/
-     * @param {Object} errorBody - Response body from Mandrill
-     * @param {number} httpStatus - HTTP status code
+     * Turns a Mandrill error into a result. Only 429, 5xx and the errors that Mandrill names as passing can be tried
+     * again. Ref: https://mailchimp.com/developer/transactional/docs/error-glossary/
      */
-    _handleMandrillError(errorBody, httpStatus) {
-        const errorName = errorBody.name || 'Unknown';
-        const message = errorBody.message || 'An unknown error occurred.';
-        const code = errorBody.code || httpStatus;
+    #failure(errorBody: Json, response: Response): SendResult {
+        const status = response.status;
+        const name = typeof errorBody['name'] === 'string' ? errorBody['name'] : 'Unknown';
+        const message = typeof errorBody['message'] === 'string' ? errorBody['message'] : 'An unknown error occurred.';
+        const code = errorBody['code'] ?? status;
 
-        // Permanent errors (should NOT be retried)
-        // Ref: https://mailchimp.com/developer/transactional/docs/error-glossary/
-        const permanentErrors = [
-            'ValidationError',
-            'Invalid_Key',
-            'Invalid_Reject',
-            'Unknown_Message',
-            'Unknown_Template',
-            'Unknown_Subaccount',
-            'Unknown_Sender',
-            'Unknown_Url',
-            'Unknown_TrackingDomain',
-            'Unknown_Webhook',
-            'Unknown_InboundDomain',
-            'Unknown_InboundRoute',
-            'Unknown_Export',
-            'Invalid_CustomDNS',
-            'Invalid_CustomDNSPending',
-            'Invalid_Sender',
-            'Invalid_Template',
-            'Invalid_Tag_Name'
-        ];
+        const isTemporary =
+            !PERMANENT_ERRORS.has(name) && (TEMPORARY_ERRORS.has(name) || status === 429 || status >= 500);
 
-        // Temporary errors (CAN be retried)
-        const temporaryErrors = [
-            'GeneralError',
-            'ServiceUnavailable',
-            'PaymentRequired'
-        ];
-
-        let isTemporary = false;
-
-        // Check against known temporary errors or 5xx/429 status
-        if (temporaryErrors.includes(errorName) || [429, 500, 502, 503, 504].includes(httpStatus)) {
-            isTemporary = true;
+        const result: SendResult = { success: false, error: `${name}: ${message}`, isTemporary, errorCode: code };
+        if (status === 429) {
+            result.pauseDuration = retryAfterSeconds(response.headers.get('retry-after')) ?? DEFAULT_PAUSE_SECONDS;
         }
-
-        // Explicitly force to permanent if known permanent error
-        if (permanentErrors.includes(errorName)) {
-            isTemporary = false;
-        }
-
-        const result = {
-            success: false,
-            error: `${errorName}: ${message}`,
-            isTemporary,
-            errorCode: code
-        };
-
-        // Handle rate limiting
-        if (httpStatus === 429) {
-            result.pauseDuration = 60; // Default 60s pause
-        }
-
         return result;
     }
 
@@ -221,38 +300,22 @@ export default class MandrillEmailAdapter {
      * Validates the configuration by pinging Mandrill.
      * Ref: https://mailchimp.com/developer/transactional/api/users/ping-2/
      */
-    async validateConfig() {
+    async validateConfig(): Promise<ValidateResult> {
         try {
-            const result = await this._request('/users/ping2.json');
-
-            if (!result.success) {
+            const result = await this.#request('/users/ping2.json');
+            if (!result.ok) {
                 return {
                     success: false,
-                    message: `Connection failed: ${result.error}`,
+                    message: `Connection failed: ${result.failure.error ?? 'unknown error'}`,
                     canValidate: true
                 };
             }
-
-            // ping2 returns "PING" on success with the username
-            if (result.data && result.data.PING === 'PONG!') {
-                return {
-                    success: true,
-                    message: `Successfully connected to Mandrill.`,
-                    canValidate: true
-                };
+            if (isRecord(result.data) && result.data['PING'] === 'PONG!') {
+                return { success: true, message: 'Successfully connected to Mandrill.', canValidate: true };
             }
-
-            return {
-                success: true,
-                message: 'Connected to Mandrill API.',
-                canValidate: true
-            };
+            return { success: true, message: 'Connected to Mandrill API.', canValidate: true };
         } catch (error) {
-            return {
-                success: false,
-                message: `Connection failed: ${error.message}`,
-                canValidate: true
-            };
+            return { success: false, message: `Connection failed: ${errorMessage(error)}`, canValidate: true };
         }
     }
 
@@ -260,91 +323,84 @@ export default class MandrillEmailAdapter {
      * Checks if the service is reachable.
      * Ref: https://mailchimp.com/developer/transactional/api/users/ping/
      */
-    async healthCheck() {
+    async healthCheck(): Promise<Health> {
         try {
-            const result = await this._request('/users/ping.json');
-            if (!result.success) {
-                return 'UNHEALTHY';
-            }
-            return 'HEALTHY';
-        } catch (error) {
+            const result = await this.#request('/users/ping.json');
+            return result.ok ? 'HEALTHY' : 'UNHEALTHY';
+        } catch {
             return 'UNHEALTHY';
         }
     }
 
-    /**
-     * Downloads a remote file and returns its base64 content.
-     * Uses streaming for efficient memory usage.
-     * @param {string} url - Remote URL to download
-     * @returns {Promise<{content: string, type: string}>}
-     */
-    async _downloadAttachment(url) {
-        const response = await fetch(url);
-
-        if (!response.ok) {
-            throw new Error(`Failed to download attachment: ${response.statusText}`);
+    /** Downloads a remote file and returns its base64 content. */
+    async #downloadAttachment(url: string): Promise<{ content: string; type: string }> {
+        let response: Response;
+        try {
+            response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        } catch (error) {
+            throw new DownloadError(`Failed to download attachment: ${errorMessage(error)}`, true);
         }
-
-        // Get content type from response headers
-        const contentType = response.headers.get('content-type') || 'application/octet-stream';
-
-        // Stream to buffer efficiently
-        const buffer = await response.arrayBuffer();
-        const base64Content = Buffer.from(buffer).toString('base64');
-
-        return {
-            content: base64Content,
-            type: contentType
-        };
+        if (!response.ok) {
+            throw new DownloadError(
+                `Failed to download attachment: ${response.statusText}`,
+                response.status === 429 || response.status >= 500
+            );
+        }
+        const type = response.headers.get('content-type') ?? 'application/octet-stream';
+        try {
+            const buffer = await response.arrayBuffer();
+            return { content: Buffer.from(buffer).toString('base64'), type };
+        } catch (error) {
+            throw new DownloadError(`Failed to download attachment: ${errorMessage(error)}`, true);
+        }
     }
 
     /**
-     * Validates that a URL is a remote HTTP/HTTPS URL (security check).
-     * @param {string} url - URL to validate
-     * @throws {Error} If URL is not a valid remote URL
+     * Builds the attachments of the message. With a CID they are inline images, without it regular attachments.
+     * Ref: https://mailchimp.com/developer/transactional/api/messages/send-new-message/#body-message-attachments
      */
-    _validateAttachmentUrl(url) {
-        if (typeof url !== 'string') {
-            const error = new Error('Security Error: Attachment URL must be a string.');
-            error.code = 'E_SECURITY';
-            error.responseCode = 553;
-            throw error;
-        }
+    async #buildAttachments(list: unknown[]): Promise<{ attachments: Json[]; images: Json[] }> {
+        const attachments: Json[] = [];
+        const images: Json[] = [];
+        for (const item of list) {
+            if (!isRecord(item)) continue;
+            let content = item['content'];
+            let type =
+                [item['type'], item['contentType']].find((value) => typeof value === 'string' && value !== '') ??
+                'application/octet-stream';
 
-        const lowerUrl = url.toLowerCase();
-        if (!lowerUrl.startsWith('http://') && !lowerUrl.startsWith('https://')) {
-            const error = new Error('Security Error: Local file paths are not allowed. Use a valid HTTP/HTTPS URL.');
-            error.code = 'E_SECURITY';
-            error.responseCode = 553;
-            throw error;
+            const url = item['path'] || item['href'] || item['url'];
+            if (url) {
+                const downloaded = await this.#downloadAttachment(checkAttachmentUrl(url));
+                content = downloaded.content;
+                type = item['type'] || downloaded.type;
+            } else if (typeof content === 'string' && content && !isBase64(content)) {
+                content = Buffer.from(content).toString('base64');
+            }
+
+            const cid = item['cid'] || item['content_id'] || item['contentId'];
+            if (cid) {
+                images.push({ type, name: cid, content });
+            } else {
+                attachments.push({ type, name: item['filename'] || item['name'] || 'attachment', content });
+            }
         }
+        return { attachments, images };
     }
 
     /**
      * Sends an email via Mandrill.
      * Ref: https://mailchimp.com/developer/transactional/api/messages/send-new-message/
-     * @param {Object} params - { to, subject, body, data, idempotencyKey }
+     * Mandrill has no idempotency key for sending, so `idempotencyKey` is not sent.
      */
-    async sendMail({ to, subject, body, data = {}, idempotencyKey }) {
+    async sendMail({ to, subject, body, data }: SendParams): Promise<SendResult> {
         try {
-            // Build sender
-            const fromEmail = this.config.fromEmail;
-            const fromName = this.config.fromName || '';
-
-            // Ensure 'to' is an array
-            const recipients = Array.isArray(to) ? to.flat() : [to];
-
-            // Build message object per Mandrill API spec
-            const message = {
+            const message: Json = {
                 html: body,
-                subject: subject,
-                from_email: fromEmail,
-                from_name: fromName,
-                to: recipients.map(email => ({
-                    email: email,
-                    type: 'to'
-                })),
-                headers: {},
+                subject,
+                from_email: this.#config.fromEmail,
+                from_name: this.#config.fromName ?? '',
+                to: toList(to).map((email) => ({ email, type: 'to' })),
                 important: false,
                 track_opens: true,
                 track_clicks: true,
@@ -355,182 +411,80 @@ export default class MandrillEmailAdapter {
                 preserve_recipients: false,
                 view_content_link: false
             };
+            const recipients = message['to'] as Json[];
+            const headers: Json = {};
+            message['headers'] = headers;
 
-            // Handle CC recipients
-            if (data.cc) {
-                const ccList = Array.isArray(data.cc) ? data.cc.flat() : [data.cc];
-                ccList.forEach(email => {
-                    message.to.push({ email, type: 'cc' });
+            if (data['cc']) for (const email of toList(data['cc'])) recipients.push({ email, type: 'cc' });
+            if (data['bcc']) for (const email of toList(data['bcc'])) recipients.push({ email, type: 'bcc' });
+
+            if (data['replyTo']) headers['Reply-To'] = data['replyTo'];
+            if (isRecord(data['headers'])) Object.assign(headers, data['headers']);
+
+            if (data['text']) {
+                message['text'] = data['text'];
+                message['auto_text'] = false;
+            }
+
+            const subaccount = data['subaccount'] || this.#config.subaccount;
+            if (subaccount) message['subaccount'] = subaccount;
+
+            if (Array.isArray(data['tags'])) {
+                message['tags'] = data['tags'].map((tag: unknown) => {
+                    if (typeof tag === 'string') return tag;
+                    if (isRecord(tag)) return tag['name'] || tag['Name'] || JSON.stringify(tag);
+                    return JSON.stringify(tag);
                 });
             }
 
-            // Handle BCC recipients
-            if (data.bcc) {
-                const bccList = Array.isArray(data.bcc) ? data.bcc.flat() : [data.bcc];
-                bccList.forEach(email => {
-                    message.to.push({ email, type: 'bcc' });
-                });
+            if (isRecord(data['metadata'])) message['metadata'] = data['metadata'];
+            if (typeof data['trackOpens'] === 'boolean') message['track_opens'] = data['trackOpens'];
+            if (typeof data['trackClicks'] === 'boolean') message['track_clicks'] = data['trackClicks'];
+            if (Array.isArray(data['global_merge_vars'])) message['global_merge_vars'] = data['global_merge_vars'];
+            if (Array.isArray(data['merge_vars'])) message['merge_vars'] = data['merge_vars'];
+            if (data['google_analytics_domains'])
+                message['google_analytics_domains'] = data['google_analytics_domains'];
+            if (data['google_analytics_campaign']) {
+                message['google_analytics_campaign'] = data['google_analytics_campaign'];
             }
 
-            // Handle Reply-To
-            if (data.replyTo) {
-                message.headers['Reply-To'] = data.replyTo;
+            if (Array.isArray(data['attachments'])) {
+                const { attachments, images } = await this.#buildAttachments(data['attachments']);
+                if (attachments.length > 0) message['attachments'] = attachments;
+                if (images.length > 0) message['images'] = images;
             }
 
-            // Handle custom headers
-            if (data.headers && typeof data.headers === 'object') {
-                Object.assign(message.headers, data.headers);
-            }
+            // `async: false` sends synchronously to get the result at once.
+            const payload: Json = { message, async: false };
+            if (data['ip_pool']) payload['ip_pool'] = data['ip_pool'];
+            if (data['send_at']) payload['send_at'] = data['send_at'];
 
-            // Handle text version
-            if (data.text) {
-                message.text = data.text;
-                message.auto_text = false;
-            }
+            const result = await this.#request('/messages/send.json', payload);
+            if (!result.ok) return result.failure;
 
-            // Handle subaccount (from config or data)
-            const subaccount = data.subaccount || this.config.subaccount;
-            if (subaccount) {
-                message.subaccount = subaccount;
-            }
+            // Mandrill answers with one result for each recipient. ThorMail uses the first one.
+            const first: unknown = Array.isArray(result.data) ? result.data[0] : result.data;
+            const sendResult: Json = isRecord(first) ? first : {};
+            const id = typeof sendResult['_id'] === 'string' ? sendResult['_id'] : undefined;
 
-            // Handle tags
-            if (data.tags && Array.isArray(data.tags)) {
-                message.tags = data.tags.map(t => {
-                    if (typeof t === 'string') return t;
-                    return t.name || t.Name || String(t);
-                });
-            }
-
-            // Handle metadata (global and per-recipient)
-            if (data.metadata && typeof data.metadata === 'object') {
-                message.metadata = data.metadata;
-            }
-
-            // Handle tracking options
-            if (typeof data.trackOpens === 'boolean') {
-                message.track_opens = data.trackOpens;
-            }
-            if (typeof data.trackClicks === 'boolean') {
-                message.track_clicks = data.trackClicks;
-            }
-
-            // Handle merge variables (global)
-            if (data.global_merge_vars && Array.isArray(data.global_merge_vars)) {
-                message.global_merge_vars = data.global_merge_vars;
-            }
-
-            // Handle merge variables (per-recipient)
-            if (data.merge_vars && Array.isArray(data.merge_vars)) {
-                message.merge_vars = data.merge_vars;
-            }
-
-            // Handle Google Analytics
-            if (data.google_analytics_domains) {
-                message.google_analytics_domains = data.google_analytics_domains;
-            }
-            if (data.google_analytics_campaign) {
-                message.google_analytics_campaign = data.google_analytics_campaign;
-            }
-
-            // Handle attachments (unified: with CID → inline images, without CID → regular attachments)
-            // Ref: https://mailchimp.com/developer/transactional/api/messages/send-new-message/#body-message-attachments
-            // Ref: https://mailchimp.com/developer/transactional/api/messages/send-new-message/#body-message-images
-            if (data.attachments && Array.isArray(data.attachments)) {
-                message.attachments = [];
-                message.images = [];
-
-                for (const att of data.attachments) {
-                    let content = att.content;
-                    let type = att.type || att.contentType || 'application/octet-stream';
-
-                    // If path/href is provided, download the file
-                    const url = att.path || att.href || att.url;
-                    if (url) {
-                        // Security: Validate URL is remote
-                        this._validateAttachmentUrl(url);
-
-                        // Download and encode
-                        const downloaded = await this._downloadAttachment(url);
-                        content = downloaded.content;
-                        type = att.type || downloaded.type;
-                    } else if (content && !this._isBase64(content)) {
-                        // If content is not base64, encode it
-                        content = Buffer.from(content).toString('base64');
-                    }
-
-                    // Check if this is an inline image (has CID)
-                    const cid = att.cid || att.content_id || att.contentId;
-
-                    if (cid) {
-                        // Inline image - goes to message.images
-                        message.images.push({
-                            type: type,
-                            name: cid,
-                            content: content
-                        });
-                    } else {
-                        // Regular attachment - goes to message.attachments
-                        message.attachments.push({
-                            type: type,
-                            name: att.filename || att.name || 'attachment',
-                            content: content
-                        });
-                    }
-                }
-
-                // Clean up empty arrays
-                if (message.attachments.length === 0) delete message.attachments;
-                if (message.images.length === 0) delete message.images;
-            }
-
-            // Build request payload
-            const payload = {
-                message: message,
-                async: false // Send synchronously to get immediate result
-            };
-
-            // Handle IP pool
-            if (data.ip_pool) {
-                payload.ip_pool = data.ip_pool;
-            }
-
-            // Handle scheduled sending
-            if (data.send_at) {
-                payload.send_at = data.send_at;
-            }
-
-            const result = await this._request('/messages/send.json', payload);
-
-            if (!result.success) {
-                return result;
-            }
-
-            // Mandrill returns an array of results (one per recipient)
-            // For ThorMail, we return the first result
-            const sendResult = Array.isArray(result.data) ? result.data[0] : result.data;
-
-            // Check status
-            // Possible statuses: sent, queued, scheduled, rejected, invalid
-            if (sendResult.status === 'rejected' || sendResult.status === 'invalid') {
-                return {
+            // Statuses: sent, queued, scheduled, rejected, invalid
+            if (sendResult['status'] === 'rejected' || sendResult['status'] === 'invalid') {
+                const reason =
+                    typeof sendResult['reject_reason'] === 'string' ? sendResult['reject_reason'] : 'Unknown reason';
+                const failed: SendResult = {
                     success: false,
-                    error: `Message ${sendResult.status}: ${sendResult.reject_reason || 'Unknown reason'}`,
-                    isTemporary: false,
-                    id: sendResult._id
+                    error: `Message ${sendResult['status']}: ${reason}`,
+                    isTemporary: false
                 };
+                if (id !== undefined) failed.id = id;
+                return failed;
             }
 
-            return {
-                success: true,
-                id: sendResult._id,
-                response: sendResult,
-                isTemporary: false
-            };
-
+            const sent: SendResult = { success: true, response: sendResult, isTemporary: false };
+            if (id !== undefined) sent.id = id;
+            return sent;
         } catch (error) {
-            // Handle security errors
-            if (error.code === 'E_SECURITY') {
+            if (isSecurityError(error)) {
                 return {
                     success: false,
                     error: error.message,
@@ -539,178 +493,81 @@ export default class MandrillEmailAdapter {
                     code: error.code
                 };
             }
-
-            return {
-                success: false,
-                error: `Unexpected Error: ${error.message}`,
-                isTemporary: true
-            };
+            if (error instanceof DownloadError) {
+                return { success: false, error: error.message, isTemporary: error.isTemporary };
+            }
+            return { success: false, error: `Unexpected Error: ${errorMessage(error)}`, isTemporary: true };
         }
     }
 
     /**
-     * Checks if a string is valid base64.
-     * @param {string} str
-     * @returns {boolean}
+     * Processes webhooks from Mandrill. Mandrill sends a POST with `application/x-www-form-urlencoded` and one field,
+     * `mandrill_events`, with a JSON list of events. Ref: https://mailchimp.com/developer/transactional/docs/webhooks/
+     *
+     * When `webhookKey` is set, the `X-Mandrill-Signature` header must be right, or this throws.
+     * Mandrill signs no timestamp, so there is no check for old requests.
      */
-    _isBase64(str) {
-        if (typeof str !== 'string') return false;
+    webhook(
+        event: unknown,
+        headers: Record<string, string | string[] | undefined>,
+        rawBody?: Buffer
+    ): Promise<WebhookResult> {
         try {
-            return Buffer.from(str, 'base64').toString('base64') === str;
-        } catch (e) {
-            return false;
+            const fields = rawBody ? Object.fromEntries(new URLSearchParams(rawBody.toString('utf8'))) : undefined;
+            const body: Json = isRecord(event) ? event : {};
+
+            if (this.#config.webhookKey) this.#verifySignature(fields ?? body, headers);
+
+            return Promise.resolve(this.#mapEvents(body['mandrill_events'] ?? fields?.['mandrill_events']));
+        } catch (error) {
+            return Promise.reject(error instanceof Error ? error : new Error(String(error)));
         }
     }
 
     /**
-     * Processes webhooks from Mandrill.
-     * 
-     * Mandrill sends webhooks as HTTP POST with Content-Type: application/x-www-form-urlencoded
-     * The body contains a single parameter `mandrill_events` which is a JSON string array.
-     * 
-     * Ref: https://mailchimp.com/developer/transactional/docs/webhooks/
-     * 
-     * @param {Object} body - The parsed request body object containing mandrill_events
-     * @param {Object} headers - The webhook request headers
-     * @returns {Object[]|null} Array of processed events or null if validation fails
+     * The signature is `base64(HMAC-SHA1(webhookKey, webhookUrl + each field name and value, sorted by name))`.
+     * Ref: https://mailchimp.com/developer/transactional/docs/webhooks/#authenticating-webhook-requests
      */
-    async webhook(body, headers) {
-        // Extract mandrill_events from the body object
-        // Mandrill sends: { mandrill_events: '[{...}, {...}]' } (JSON string)
-        const mandrillEventsRaw = body?.mandrill_events;
-
-        if (!mandrillEventsRaw) {
-            console.warn('Missing mandrill_events in webhook body');
-            return null;
+    #verifySignature(fields: Json, headers: Record<string, string | string[] | undefined>): void {
+        const { webhookKey, webhookUrl } = this.#config;
+        if (!webhookKey || !webhookUrl) {
+            throw new Error('Webhook signature cannot be checked: set the Webhook URL together with the key.');
         }
+        const received = headerValue(headers, 'x-mandrill-signature');
+        if (!received) throw new Error('Missing X-Mandrill-Signature header.');
 
-        // Verify signature if webhook key is configured
-        // Ref: https://mailchimp.com/developer/transactional/docs/webhooks/#authenticating-webhook-requests
-        if (this.config.webhookKey && this.config.webhookUrl) {
-            const isValid = this._verifyWebhookSignature(body, headers);
-            if (!isValid) {
+        let signed = webhookUrl;
+        for (const key of Object.keys(fields).sort()) signed += key + String(fields[key]);
+        const expected = createHmac('sha1', webhookKey).update(signed).digest('base64');
+
+        const a = Buffer.from(received);
+        const b = Buffer.from(expected);
+        if (a.length !== b.length || !timingSafeEqual(a, b)) {
+            throw new Error('Invalid Mandrill webhook signature.');
+        }
+    }
+
+    /** Maps the events to statuses of the core. Returns null when none can be mapped. */
+    #mapEvents(raw: unknown): WebhookResult {
+        let events: unknown = raw;
+        if (typeof raw === 'string') {
+            try {
+                events = JSON.parse(raw);
+            } catch {
                 return null;
             }
         }
+        if (!Array.isArray(events)) return null;
 
-        // Parse the mandrill_events JSON string into an array
-        const events = this._parseMandrillEvents(mandrillEventsRaw);
-        if (!events || events.length === 0) {
-            return null;
+        const results: WebhookEvent[] = [];
+        for (const item of events) {
+            if (!isRecord(item) || typeof item['event'] !== 'string') continue;
+            const status = STATUS_MAP[item['event']];
+            const msg = isRecord(item['msg']) ? item['msg'] : {};
+            const messageId = msg['_id'];
+            if (!status || typeof messageId !== 'string') continue;
+            results.push({ status, messageId, timestamp: item['ts'], event: item['event'] });
         }
-
-        // Process all events and return mapped results
-        return this._processWebhookEvents(events);
-    }
-
-    /**
-     * Verifies the webhook signature from Mandrill.
-     * 
-     * Signature is generated as: HMAC-SHA1(webhookKey, webhookUrl + sorted(key+value pairs))
-     * 
-     * @param {Object} body - The parsed request body
-     * @param {Object} headers - The request headers
-     * @returns {boolean} True if signature is valid
-     */
-    _verifyWebhookSignature(body, headers) {
-        const signature = headers['x-mandrill-signature'] || headers['X-Mandrill-Signature'];
-
-        if (!signature) {
-            console.warn('Missing X-Mandrill-Signature header');
-            return false;
-        }
-
-        // Build signed data: URL + sorted POST params (key+value concatenated)
-        let signedData = this.config.webhookUrl;
-
-        // Sort keys alphabetically and append key+value
-        const sortedKeys = Object.keys(body).sort();
-        for (const key of sortedKeys) {
-            signedData += key + body[key];
-        }
-
-        // Generate expected HMAC-SHA1 signature
-        const expectedSignature = crypto
-            .createHmac('sha1', this.config.webhookKey)
-            .update(signedData)
-            .digest('base64');
-
-        if (signature !== expectedSignature) {
-            console.warn('Invalid Mandrill webhook signature');
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Parses the mandrill_events JSON string into an array.
-     * 
-     * @param {string|Array} mandrillEvents - JSON string or already parsed array
-     * @returns {Array|null} Parsed events array or null on error
-     */
-    _parseMandrillEvents(mandrillEvents) {
-        try {
-            // If already an array, return as-is
-            if (Array.isArray(mandrillEvents)) {
-                return mandrillEvents;
-            }
-
-            // Parse JSON string
-            if (typeof mandrillEvents === 'string') {
-                return JSON.parse(mandrillEvents);
-            }
-
-            console.error('Unexpected mandrill_events type:', typeof mandrillEvents);
-            return null;
-        } catch (e) {
-            console.error('Failed to parse mandrill_events:', e.message);
-            return null;
-        }
-    }
-
-    /**
-     * Processes webhook events and maps them to ThorMail standard format.
-     * 
-     * @param {Array} events - Array of Mandrill webhook events
-     * @returns {Object[]} Array of processed events with status and messageId
-     */
-    _processWebhookEvents(events) {
-        // Map Mandrill event types to ThorMail standard statuses
-        // Ref: https://mailchimp.com/developer/transactional/docs/webhooks/#event-types
-        const statusMap = {
-            'send': null,           // Sent but not yet delivered, ignore
-            'deferral': null,       // Temporary failure, will retry automatically
-            'hard_bounce': 'HARD-REJECT',
-            'soft_bounce': 'SOFT-REJECT',
-            'delivered': 'DELIVERED',
-            'open': 'OPENED',
-            'click': 'CLICKED',
-            'spam': 'COMPLAINED',
-            'unsub': null,          // Unsubscribe handled separately
-            'reject': 'HARD-REJECT'
-        };
-
-        const results = [];
-
-        for (const webhookEvent of events) {
-            const eventType = webhookEvent.event;
-            const msg = webhookEvent.msg || {};
-            const status = statusMap[eventType];
-
-            // Skip events that don't map to a ThorMail status
-            if (!status) {
-                continue;
-            }
-
-            results.push({
-                status: status,
-                messageId: msg._id,
-                timestamp: webhookEvent.ts,
-                event: eventType
-            });
-        }
-
         return results.length > 0 ? results : null;
     }
 }
