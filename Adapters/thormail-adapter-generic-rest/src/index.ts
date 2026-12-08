@@ -1,12 +1,60 @@
-/**
- * Generic REST API Adapter for ThorMail
- * Allows sending messages via any RESTful API with configurable endpoints and payloads.
- */
+import type {
+    AdapterMetadata,
+    ConfigField,
+    Health,
+    SendParams,
+    SendResult,
+    ValidateResult,
+    WebhookResult
+} from '@thormail/tooling/adapter-types';
+
+/** ThorMail stops waiting at 30 seconds, so the adapter gives up before. */
+const REQUEST_TIMEOUT_MS = 20_000;
+const DEFAULT_SUCCESS_CODES = [200, 201, 202];
+const ALLOWED_METHODS = new Set(['POST', 'PUT', 'PATCH', 'GET']);
+/** Used when a 429 answer has no usable `Retry-After`. */
+const DEFAULT_PAUSE_SECONDS = 60;
+const MAX_PAUSE_SECONDS = 3600;
+/** Headers that the HTTP client sets by itself: a user value would break the request. */
+const FORBIDDEN_HEADERS = new Set(['host', 'content-length', 'connection', 'transfer-encoding']);
+const IDEMPOTENCY_HEADERS = ['Idempotency-Key', 'X-Idempotency-Key', 'X-Request-Id'];
+
+export interface GenericRestConfig {
+    custom_name?: string;
+    baseUrl?: string;
+    method?: string;
+    customHeaders?: unknown;
+    payloadTemplate?: string;
+    successStatus?: string | number;
+    from_email?: string;
+    from_name?: string;
+}
+
+/** The result of one HTTP request, before it becomes a `SendResult`. */
+type RequestOutcome = { ok: true; status: number; data: unknown } | { ok: false; result: SendResult };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function fail(
+    error: string,
+    isTemporary: boolean,
+    extra: Record<string, unknown> = {}
+): { ok: false; result: SendResult } {
+    return { ok: false, result: { success: false, error, isTemporary, ...extra } };
+}
+
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
 export default class GenericRestAdapter {
-    /**
-     * Defines the configuration form schema for the frontend.
-     */
-    static getConfigSchema() {
+    readonly #config: GenericRestConfig;
+    readonly #successCodes: number[];
+
+    /** Defines the configuration form schema for the frontend. */
+    static getConfigSchema(): ConfigField[] {
         return [
             {
                 name: 'custom_name',
@@ -83,10 +131,8 @@ export default class GenericRestAdapter {
         ];
     }
 
-    /**
-     * Defines adapter metadata for the registry.
-     */
-    static getMetadata() {
+    /** Defines adapter metadata for the registry. */
+    static getMetadata(): AdapterMetadata {
         return {
             name: 'Generic REST API',
             description: 'Send messages via any generic REST API with custom payloads and headers.',
@@ -95,237 +141,266 @@ export default class GenericRestAdapter {
         };
     }
 
-    /**
-     * @param {Object} config - The configuration object.
-     */
-    constructor(config) {
-        this.config = config;
-        this.successCodes = (config.successStatus || '200,201,202')
+    /** The constructor makes no network calls. */
+    constructor(config: GenericRestConfig) {
+        this.#config = config;
+        const codes = String(config.successStatus ?? '')
             .split(',')
-            .map(code => parseInt(code.trim(), 10));
+            .map((code) => Number.parseInt(code.trim(), 10))
+            .filter((code) => Number.isInteger(code));
+        this.#successCodes = codes.length > 0 ? codes : DEFAULT_SUCCESS_CODES;
     }
 
     /**
-     * Internal helper to make HTTP requests.
+     * Validates configuration by attempting a request to the base URL, with the configured method and no body.
+     * This is an optimistic check: some APIs may reject an empty request.
      */
-    async _request(method, url, body = null, headers = {}) {
-        const fetchHeaders = { ...headers };
-
-        // Default Content-Type if body is provided and not already set
-        if (body && !Object.keys(fetchHeaders).some(h => h.toLowerCase() === 'content-type')) {
-            fetchHeaders['Content-Type'] = 'application/json';
-        }
-
-        const fetchOptions = {
-            method,
-            headers: fetchHeaders
-        };
-
-        if (body && method !== 'GET' && method !== 'HEAD') {
-            fetchOptions.body = typeof body === 'string' ? body : JSON.stringify(body);
-        }
-
+    async validateConfig(): Promise<ValidateResult> {
         try {
-            const response = await fetch(url, fetchOptions);
-            const status = response.status;
-            let responseData;
-            const text = await response.text();
-
-            try {
-                responseData = text ? JSON.parse(text) : {};
-            } catch (e) {
-                responseData = { raw: text };
-            }
-
-            const success = this.successCodes.includes(status);
-
-            if (!success) {
-                // Determine if temporary error
-                // 429 (Rate Limit) and 5xx (Server Error) are usually temporary
-                const isTemporary = status === 429 || (status >= 500 && status < 600);
-
-                return {
-                    success: false,
-                    error: `HTTP ${status}: ${text.substring(0, 500)}`,
-                    isTemporary,
-                    status,
-                    response: responseData
-                };
-            }
-
-            return { success: true, data: responseData, status };
-        } catch (error) {
-            return {
-                success: false,
-                error: `Network/Fetch Error: ${error.message}`,
-                isTemporary: true
-            };
-        }
-    }
-
-    /**
-     * Validates configuration by attempting a request to the base URL.
-     */
-    async validateConfig() {
-        try {
-            // For validation, we use the method configured, but if it's POST/PUT/PATCH we don't send a body.
-            // Some APIs might reject this, so we try a simple request.
-            const validationHeaders = this._parseHeaders(this.config.customHeaders);
-
-            // If the user provided a success status, we check if the base URL responds with one of them.
-            // Note: This is an optimistic check.
-            const result = await this._request(this.config.method || 'GET', this.config.baseUrl, null, validationHeaders);
-
-            if (result.success) {
+            const headers = new Headers();
+            const invalid = applyHeaders(headers, parseHeaders(this.#config.customHeaders));
+            if (invalid) return { success: false, message: invalid, canValidate: true };
+            const result = await this.#request(this.#config.method ?? 'GET', this.#config.baseUrl, null, headers);
+            if (result.ok) {
                 return {
                     success: true,
-                    message: `Successfully reached the endpoint (Status ${result.status}).`,
-                    canValidate: true
-                };
-            } else {
-                return {
-                    success: false,
-                    message: `Endpoint returned error: ${result.error}`,
+                    message: `Successfully reached the endpoint (Status ${String(result.status)}).`,
                     canValidate: true
                 };
             }
-        } catch (error) {
             return {
                 success: false,
-                message: `Validation failed: ${error.message}`,
+                message: `Endpoint returned error: ${result.result.error ?? 'unknown error'}`,
                 canValidate: true
             };
+        } catch (error) {
+            return { success: false, message: `Validation failed: ${errorMessage(error)}`, canValidate: true };
         }
     }
 
-    /**
-     * Checks if the external service is reachable.
-     */
-    async healthCheck() {
+    /** Checks if the external service is reachable. */
+    async healthCheck(): Promise<Health> {
         const result = await this.validateConfig();
         return result.success ? 'HEALTHY' : 'UNHEALTHY';
     }
 
-    /**
-     * Dispatches a message via the configured REST API.
-     * @param {Object} params - { to, subject, body, data, idempotencyKey }
-     */
-    async sendMail({ to, subject, body, data, idempotencyKey }) {
+    /** Dispatches a message via the configured REST API. */
+    async sendMail(params: SendParams): Promise<SendResult> {
+        const { data, idempotencyKey } = params;
         try {
-            const method = this.config.method || 'POST';
-            const url = this.config.baseUrl;
-            const headers = this._parseHeaders(this.config.customHeaders);
+            const headers = new Headers();
+            // Headers of the message win over the ones of the configuration.
+            const invalid =
+                applyHeaders(headers, parseHeaders(this.#config.customHeaders)) ??
+                applyHeaders(headers, parseHeaders(data['headers']));
+            if (invalid) return { success: false, error: invalid, isTemporary: false };
 
-            // Merge headers from the send request if any
-            if (data && data.headers) {
-                Object.assign(headers, data.headers);
-            }
-
-            // Handle Idempotency Key
+            // Common idempotency headers. The ones the user set are kept.
             if (idempotencyKey) {
-                // Common headers for idempotency, can be overridden by customHeaders
-                const idHeaders = ['Idempotency-Key', 'X-Idempotency-Key', 'X-Request-Id'];
-                for (const h of idHeaders) {
-                    if (!Object.keys(headers).some(key => key.toLowerCase() === h.toLowerCase())) {
-                        headers[h] = idempotencyKey;
-                    }
+                for (const name of IDEMPOTENCY_HEADERS) {
+                    if (!headers.has(name)) headers.set(name, idempotencyKey);
                 }
             }
 
-            let payload;
-
-            if (this.config.payloadTemplate) {
-                // If a template is provided, we replace variables.
-                // ThorMail core usually provides data with replacements, 
-                // but we also have to, subject, body specifically.
-                let templateStr = this.config.payloadTemplate;
-                const replacements = {
-                    ...data,
-                    to,
-                    subject,
-                    body,
-                    from_email: this.config.from_email || (data && data.from_email),
-                    from_name: this.config.from_name || (data && data.from_name)
-                };
-
-                // Simple mustache-like replacement: {{variable}}
-                payload = templateStr.replace(/\{\{([^}]+)\}\}/g, (match, p1) => {
-                    const key = p1.trim();
-                    return replacements[key] !== undefined ? replacements[key] : match;
-                });
-
-                // Attempt to parse as JSON if it looks like one
-                try {
-                    payload = JSON.parse(payload);
-                } catch (e) {
-                    // Keep as string if not valid JSON
-                }
-            } else {
-                // Default payload if no template is provided
-                payload = {
-                    to,
-                    subject,
-                    content: body,
-                    data
-                };
-            }
-
-            const result = await this._request(method, url, payload, headers);
-
-            if (!result.success) {
-                return result;
-            }
-
-            // Extract ID if possible from response
-            const responseId = result.data?.id || result.data?.messageId || result.data?.result?.id || `rest-${Date.now()}`;
+            const payload = this.#buildPayload(params);
+            const result = await this.#request(this.#config.method ?? 'POST', this.#config.baseUrl, payload, headers);
+            if (!result.ok) return result.result;
 
             return {
                 success: true,
-                id: String(responseId),
+                id: responseId(result.data),
                 response: result.data,
                 isTemporary: false
             };
         } catch (error) {
-            return {
-                success: false,
-                error: `Unexpected Error: ${error.message}`,
-                isTemporary: true
-            };
+            return { success: false, error: `Unexpected Error: ${errorMessage(error)}`, isTemporary: true };
         }
     }
 
     /**
-     * Processes incoming webhooks (optional for generic REST, as it depends on the destination service).
+     * A generic endpoint has no known webhook format, so notices are ignored.
+     * Use a specialized adapter when the destination service has webhooks.
      */
-    async webhook(event, headers) {
-        // Generic adapter cannot know the format of webhooks from unknown services.
-        // User should use a specialized adapter or the core's generic webhook handling if available.
-        return null;
+    webhook(): Promise<WebhookResult> {
+        return Promise.resolve(null);
     }
 
-    /**
-     * Helper to parse customHeaders field.
-     * ThorMail customHeaders type usually comes as an array of objects { key, value } or a JSON object.
-     */
-    _parseHeaders(headersConfig) {
-        const headers = {};
-        if (!headersConfig) return headers;
+    /** The template with the values of the message, or a default payload. */
+    #buildPayload({ to, subject, body, data }: SendParams): unknown {
+        const template = this.#config.payloadTemplate;
+        if (!template) return { to, subject, content: body, data };
 
-        if (Array.isArray(headersConfig)) {
-            headersConfig.forEach(h => {
-                if (h.key && h.value) {
-                    headers[h.key] = h.value;
-                }
+        const replacements: Record<string, unknown> = {
+            ...data,
+            to,
+            subject,
+            body,
+            from_email: this.#config.from_email || data['from_email'],
+            from_name: this.#config.from_name || data['from_name']
+        };
+        const replace = (escape: boolean): string =>
+            template.replace(/\{\{([^}]+)\}\}/g, (match, name: string) => {
+                const key = name.trim();
+                if (!Object.hasOwn(replacements, key)) return match;
+                const value = replacements[key];
+                if (value === undefined) return match;
+                const text = typeof value === 'string' ? value : JSON.stringify(value);
+                // Inside a JSON string, quotes and line breaks of the value must not break the JSON.
+                return escape ? JSON.stringify(text).slice(1, -1) : text;
             });
-        } else if (typeof headersConfig === 'object') {
-            Object.assign(headers, headersConfig);
-        } else if (typeof headersConfig === 'string') {
+
+        // JSON-escaped values first, so a quote in the body cannot break a JSON template.
+        // A template that is not JSON gets the plain values and is sent as text.
+        const escaped = replace(true);
+        try {
+            return JSON.parse(escaped) as unknown;
+        } catch {
+            const plain = replace(false);
             try {
-                Object.assign(headers, JSON.parse(headersConfig));
-            } catch (e) {
-                // Ignore invalid JSON
+                return JSON.parse(plain) as unknown;
+            } catch {
+                return plain;
             }
         }
-        return headers;
     }
+
+    /**
+     * One HTTP request. Only http and https addresses are used. Redirects are not followed, so the custom headers
+     * never go to another address. Nothing of the configuration (URL or header values) goes into an error.
+     */
+    async #request(
+        method: string,
+        baseUrl: string | undefined,
+        body: unknown,
+        headers: Headers
+    ): Promise<RequestOutcome> {
+        const verb = method.toUpperCase();
+        if (!ALLOWED_METHODS.has(verb)) {
+            return fail('Configuration error: unsupported HTTP method.', false);
+        }
+        const url = checkedUrl(baseUrl);
+        if (typeof url === 'string') return fail(url, false);
+
+        const init: RequestInit = {
+            method: verb,
+            headers,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+        };
+        if (body !== null && body !== undefined) {
+            if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+            if (verb !== 'GET') init.body = typeof body === 'string' ? body : JSON.stringify(body);
+        }
+
+        let response: Response;
+        let text: string;
+        try {
+            response = await fetch(url, init);
+            text = await response.text();
+        } catch (error) {
+            return fail(`Network/Fetch Error: ${errorMessage(error)}`, true);
+        }
+
+        const status = response.status;
+        const data = parseBody(text);
+        if (this.#successCodes.includes(status)) return { ok: true, status, data };
+
+        // 429 and 5xx can work later. Any other answer is final.
+        const isRateLimit = status === 429;
+        const failure = fail(
+            `HTTP ${String(status)}: ${text.substring(0, 500)}`,
+            isRateLimit || (status >= 500 && status < 600),
+            { status, response: data }
+        );
+        if (isRateLimit) failure.result.pauseDuration = pauseSeconds(response.headers.get('retry-after'));
+        return failure;
+    }
+}
+
+/** The address as a URL, or an error text. Only `http` and `https`, and no user or password in the address. */
+function checkedUrl(baseUrl: string | undefined): URL | string {
+    let url: URL;
+    try {
+        url = new URL(baseUrl ?? '');
+    } catch {
+        return 'Configuration error: Base URL is not a valid URL.';
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        return 'Configuration error: Base URL must use http or https.';
+    }
+    if (url.username || url.password) {
+        return 'Configuration error: Base URL must not contain a user or password. Use custom headers.';
+    }
+    return url;
+}
+
+function parseBody(text: string): unknown {
+    if (!text) return {};
+    try {
+        return JSON.parse(text) as unknown;
+    } catch {
+        return { raw: text };
+    }
+}
+
+/** Seconds from a `Retry-After` header (a number of seconds or a date), within limits. */
+function pauseSeconds(retryAfter: string | null): number {
+    if (retryAfter) {
+        const seconds = Number(retryAfter);
+        const wait = Number.isFinite(seconds) ? seconds : (Date.parse(retryAfter) - Date.now()) / 1000;
+        if (Number.isFinite(wait) && wait > 0) return Math.min(Math.ceil(wait), MAX_PAUSE_SECONDS);
+    }
+    return DEFAULT_PAUSE_SECONDS;
+}
+
+/** The ID of the message in the answer, or a local one when the service gives none. */
+function responseId(data: unknown): string {
+    if (isRecord(data)) {
+        const nested = isRecord(data['result']) ? data['result']['id'] : undefined;
+        for (const candidate of [data['id'], data['messageId'], nested]) {
+            if (typeof candidate === 'string' && candidate) return candidate;
+            if (typeof candidate === 'number') return String(candidate);
+        }
+    }
+    return `rest-${String(Date.now())}`;
+}
+
+/** Sets the headers. Returns an error text when HTTP does not allow a name or a value (the value is never shown). */
+function applyHeaders(target: Headers, source: Record<string, string>): string | undefined {
+    for (const [name, value] of Object.entries(source)) {
+        if (FORBIDDEN_HEADERS.has(name.toLowerCase())) continue;
+        try {
+            target.set(name, value);
+        } catch {
+            return `Configuration error: invalid header "${name}".`;
+        }
+    }
+    return undefined;
+}
+
+/** Headers as a list of keys and values, an object, or JSON text. Values that are not text or numbers are ignored. */
+function parseHeaders(config: unknown): Record<string, string> {
+    const headers: Record<string, string> = {};
+    let source = config;
+    if (typeof source === 'string') {
+        try {
+            source = JSON.parse(source) as unknown;
+        } catch {
+            return headers;
+        }
+    }
+    if (Array.isArray(source)) {
+        for (const entry of source as unknown[]) {
+            if (isRecord(entry) && typeof entry['key'] === 'string' && typeof entry['value'] === 'string') {
+                if (entry['key'] && entry['value']) headers[entry['key']] = entry['value'];
+            }
+        }
+    } else if (isRecord(source)) {
+        for (const [name, value] of Object.entries(source)) {
+            if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+                headers[name] = String(value);
+            }
+        }
+    }
+    return headers;
 }
