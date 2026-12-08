@@ -1,6 +1,6 @@
 {
     "name": "thormail-adapter-resend",
-    "version": "1.0.2",
+    "version": "1.1.0",
     "description": "Resend adapter for ThorMail",
     "type": "module",
     "main": "./dist/index.js",

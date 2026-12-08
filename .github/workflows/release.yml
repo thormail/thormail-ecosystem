@@ -35,7 +35,7 @@ jobs:
       - uses: changesets/action@v1
         with:
           version: pnpm version-packages
-          publish: pnpm release
+          publish: pnpm release # runs scripts/publish.ts: npm publish with OIDC, safe to run again
           title: 'chore: version packages'
           commit: 'chore: version packages'
         env:
