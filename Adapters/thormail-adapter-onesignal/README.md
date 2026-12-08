@@ -1,6 +1,6 @@
 # OneSignal Adapter for ThorMail
 
-Adapter for [ThorMail](https://thormail.io), the professional self-hosted delivery orchestration server.
+Adapter for [ThorMail](https://github.com/thormail/thormail), the free and open-source self-hosted messaging API.
 
 > [!IMPORTANT]
 > To use this adapter, you must have a running instance of **ThorMail** installed.
@@ -69,3 +69,26 @@ To receive delivery and engagement events (delivered, opened, clicked, etc.) in 
       }
     }
     ```
+
+## Behavior
+
+* **Timeouts:** every request to OneSignal gives up after 20 seconds, before the 30 seconds that ThorMail allows.
+* **Retries:** a network error, a timeout, `429` and `5xx` are temporary, so ThorMail tries again or uses another adapter. Any other answer of OneSignal ends the message. On `429` the adapter pauses for the seconds of the `Retry-After` header, or 60 seconds when it is missing.
+* **Idempotency:** the idempotency key of the job is sent as `idempotency_key`. A key that is not a UUID becomes a stable UUID-like string.
+* **Webhook signature:** OneSignal Event Streams have no signature scheme, only custom headers. If you set **Webhook Header Key** and **Webhook Header Value**, the adapter compares the header in constant time and refuses the event when it is wrong or missing. Set them: without them, anyone who knows the webhook URL can send events.
+
+This adapter is maintained by the ThorMail project and is not endorsed by OneSignal.
+
+## Development
+
+From the root of the [ecosystem repository](https://github.com/thormail/thormail-ecosystem):
+
+```bash
+docker compose run --rm workspace pnpm --filter thormail-adapter-onesignal test
+```
+
+The tests replace `fetch`, so they never reach OneSignal.
+
+## License
+
+[MIT](LICENSE)

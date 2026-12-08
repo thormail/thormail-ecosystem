@@ -1,6 +1,8 @@
 # ThorMail Generic REST API Adapter
 
-A highly configurable adapter for [ThorMail](https://thormail.io) that allows sending messages to any generic REST API.
+Adapter for [ThorMail](https://github.com/thormail/thormail), the free and open-source self-hosted messaging API.
+
+A highly configurable adapter that allows sending messages to any generic REST API.
 
 > [!IMPORTANT]
 > To use this adapter, you must have a running instance of **ThorMail** installed.
@@ -83,9 +85,29 @@ You can use the following variables in your **Payload Template**:
 - **Custom Success Logic**: Configurable success status codes to match legacy or non-standard APIs.
 - **Dynamic Headers**: Merges headers provided in the specific send request with the global configuration.
 
-## 📜 License
+## Behavior
 
-This adapter is licensed under the MIT License. See the main ThorMail repository for details.
+* **Timeouts:** every request gives up after 20 seconds, before the 30 seconds that ThorMail allows.
+* **Retries:** a network error, a timeout, `429` and `5xx` answers are temporary, so ThorMail tries again or uses another adapter. Any other answer that is not in the success codes ends the message. A `429` pauses the adapter for the seconds of the `Retry-After` header (60 seconds when it is missing).
+* **Idempotency:** the idempotency key of the job is sent in the `Idempotency-Key`, `X-Idempotency-Key` and `X-Request-Id` headers, unless you set one of them in the custom headers.
+* **Safe addresses:** only `http` and `https` addresses are used, and a user or password inside the address is refused (use custom headers). Redirects are not followed, so your headers never go to another address. The Base URL is chosen by the administrator of ThorMail, so keep that access limited: the adapter can reach any host that ThorMail can reach, including local ones.
+* **Secrets:** the address and the values of the headers never appear in errors or results.
+* **Payload template:** values are escaped, so quotes and line breaks in the body do not break a JSON template. A template that is not JSON is sent as text. Without a template the adapter sends `{ "to", "subject", "content", "data" }`.
+* **Validation:** `validateConfig` and the health check send a request with the configured method and no body. Some APIs may refuse an empty request.
+* **Webhooks:** a generic endpoint has no known webhook format and no signature, so delivery notices are ignored. Use a dedicated adapter when the service has webhooks.
 
----
-*Powered by [ThorMail](https://thormail.io) - The God of Deliveries.*
+This adapter is maintained by the ThorMail project and is not endorsed by any API provider.
+
+## Development
+
+From the root of the [ecosystem repository](https://github.com/thormail/thormail-ecosystem):
+
+```bash
+docker compose run --rm workspace pnpm --filter thormail-adapter-generic-rest test
+```
+
+The tests run against an invented local server. They never reach a real service.
+
+## License
+
+[MIT](LICENSE)

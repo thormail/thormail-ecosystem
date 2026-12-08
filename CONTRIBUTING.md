@@ -1,55 +1,49 @@
-# Contributing to ThorMail Ecosystem 🔌
+# Contributing
 
-First off, thank you for considering contributing to the ThorMail Ecosystem! It is through community-driven adapters that ThorMail becomes a truly agnostic and powerful orchestrator
+Thank you for helping. Adapters and clients are how ThorMail reaches every provider and every application, so your work matters here.
 
-By contributing to this repository, you agree to abide by our [LEGAL.md](./LEGAL.md) and license terms.
+By contributing you agree to the [MIT license](LICENSE) (the WordPress plugin is GPLv2 or later) and the [code of conduct](CODE_OF_CONDUCT.md).
 
----
+## Before you start
 
-## 🛠 Technical Requirements for Adapters
+- **A new adapter:** open a [new adapter discussion](https://github.com/thormail/thormail-ecosystem/discussions/new?category=new-adapter) first. You can also publish it from your own npm account as `thormail-adapter-<provider>`, and ThorMail will find it.
+- **A big change:** open a discussion first, so nobody wastes time.
+- **A problem of the core** (backend, worker, dashboard): use [thormail/thormail](https://github.com/thormail/thormail/issues/new/choose).
+- **A vulnerability:** read [SECURITY.md](SECURITY.md). Do not open an issue.
 
-To ensure compatibility with the ThorMail Core, all adapters must follow these technical constraints:
+Read [AGENTS.md](AGENTS.md) and the [docs](docs): the rules there are the ones that review checks, whether you are a person or an AI agent.
 
-### 1. Interface Contract
+## Set up
 
-Every adapter must implement the standard ThorMail Interface. This ensures the Core can orchestrate different services (Email, SMS, Webhooks) using a predictable communication pattern
+Nothing is installed on your computer:
 
-* **Input Validation:** Adapters must validate the incoming payload against the service's specific requirements before attempting an external call.
-* **Error Handling:** Standardized error codes must be returned to the Core so it can decide whether to retry or fail the task.
+```bash
+docker compose run --rm workspace pnpm install
+docker compose run --rm workspace pnpm check
+```
 
-### 2. Zero-Access Security
+With Node.js 24 and pnpm, `pnpm install` and `pnpm check` work directly. `pnpm check` builds, type checks, lints and tests every package. One package: `pnpm --filter <name> test`.
 
-* **No Telemetry:** Adapters must never transmit user data, logs, or credentials to any destination other than the intended service provider.
+## What a good pull request has
 
----
+1. **Tests.** Every change has tests, and a bug fix starts with a test that fails. Tests use an invented provider (see `tooling/` and the tests of any adapter) and never reach a real one.
+2. **A changeset.** Run `pnpm changeset` and say what changes for the people who use the package. Use `major` for anything that can break an installation that works.
+3. **Docs.** The README of the package and the docs say what the code does.
+4. **A Conventional Commit message**, such as `fix(ses): refuse an unsigned SNS notice`. The CI checks it.
+5. **No secrets** in code, tests, logs or screenshots.
 
-## 🚀 How to Propose a New Adapter
+## Rules of an adapter
 
-1. **Open a Discussion:** Before writing code, please open a [New Adapter Request](https://github.com/thormail/thormail-ecosystem/discussions/new?category=new-adapter-requests) to discuss the scope and requirements.
-2. **Use the Template:** Follow the standardized directory structure for new packages.
-3. **Documentation:** Every adapter must include its own `README.md` explaining:
-    * Supported functionalities (e.g., Send, Batch, Template support).
-    * Specific service provider limitations.
+The full list is in the [adapter package contract](docs/contracts/adapters/adapter-package.md), and the behavior of the class is in the [core contract](https://github.com/thormail/thormail/blob/main/docs/contracts/adapters/adapter.md). The ones that are rejected most:
 
----
+- It sends data only to its provider. No telemetry. No reading of local files. No commands.
+- The constructor makes no network calls. `sendMail` returns failures and does not throw, and it gives up before 30 seconds.
+- Only network errors, timeouts, `429` and `5xx` are temporary (`isTemporary: true`).
+- Credentials never appear in logs, errors or results.
+- Webhook signatures are verified over `rawBody`, with a constant-time comparison.
+- Few dependencies, and no install scripts.
+- Strict TypeScript that compiles to readable code. No minifier.
 
-## 🐛 Reporting Bugs & Enhancements
+## Release
 
-Please use our [Issue Templates](https://github.com/thormail/thormail-ecosystem/issues/new/choose) for all reports:
-
-* **Adapter Bugs:** Issues specific to a connector's logic.
-* **Core Issues:** If you suspect a bug in the orchestrator logic (please provide Docker version).
-* **Security:** **Do not report security vulnerabilities in public issues.** Email us at **<security@thormail.com>**
-
----
-
-## ⚖️ Legal Agreement
-
-By submitting a Pull Request (PR) to this repository, you acknowledge that:
-
-1. Your contribution will be licensed under the [MIT License](./LICENSE)
-2. You have tested the code in a non-production environment.
-3. You are responsible for the code you submit and ensure it does not violate any third-party terms of service
-
----
-*ThorMail: Orchestrating the future, one adapter at a time.*
+Maintainers publish. Merging your pull request does not publish anything: the release workflow opens a version pull request from the changesets, and merging it publishes. See [the release guide](docs/guides/release/release-a-package.md).

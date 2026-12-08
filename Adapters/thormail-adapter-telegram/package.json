@@ -2,19 +2,44 @@
     "name": "thormail-adapter-telegram",
     "version": "1.0.3",
     "description": "Telegram adapter for ThorMail",
-    "main": "./index.js",
-    "exports": "./index.js",
     "type": "module",
+    "main": "./dist/index.js",
+    "exports": "./dist/index.js",
     "files": [
-        "index.js",
-        "README.md"
+        "dist",
+        "README.md",
+        "LICENSE"
     ],
     "author": "ThorMail",
-    "license": "ISC",
+    "license": "MIT",
+    "homepage": "https://github.com/thormail/thormail-ecosystem/tree/main/Adapters/thormail-adapter-telegram#readme",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/thormail/thormail-ecosystem.git",
+        "directory": "Adapters/thormail-adapter-telegram"
+    },
+    "bugs": {
+        "url": "https://github.com/thormail/thormail-ecosystem/issues"
+    },
     "keywords": [
         "thormail",
         "thormail-adapter",
-        "telegram",
-        "messaging"
-    ]
+        "messaging",
+        "telegram"
+    ],
+    "engines": {
+        "node": ">=24"
+    },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    },
+    "scripts": {
+        "build": "rm -rf dist && tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json --noEmit",
+        "test": "pnpm build && node --test \"test/*.test.ts\""
+    },
+    "devDependencies": {
+        "@thormail/tooling": "workspace:*"
+    }
 }

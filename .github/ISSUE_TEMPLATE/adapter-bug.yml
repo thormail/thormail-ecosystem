@@ -1,5 +1,5 @@
 name: 🔌 Adapter Bug Report
-description: Create a report to help us improve a specific adapter (e.g., SES, SendGrid).
+description: Create a report to help us improve a specific adapter (e.g., SES, Resend).
 title: "[Adapter Bug]: "
 labels: ["bug", "scope: adapter"]
 body:
@@ -13,14 +13,14 @@ body:
         - SMTP Passwords
         - Private Tokens
 
-        *If you find a security vulnerability, do NOT post it here. Email security@thormail.com instead.*
+        *If you find a security vulnerability, do NOT post it here. Read [SECURITY.md](https://github.com/thormail/thormail-ecosystem/blob/main/SECURITY.md).*
 
   - type: input
     id: adapter
     attributes:
       label: Failing Adapter Package
-      description: Please enter the exact package name (e.g., @thormail/adapter-ses).
-      placeholder: thormail/adapter-name
+      description: Please enter the exact package name (e.g., thormail-adapter-ses).
+      placeholder: thormail-adapter-name
     validations:
       required: true
 
@@ -29,6 +29,15 @@ body:
     attributes:
       label: NPM Package Version
       placeholder: e.g. 1.0.2
+    validations:
+      required: true
+
+  - type: input
+    id: core_version
+    attributes:
+      label: ThorMail Version
+      description: The version of the core that loads the adapter.
+      placeholder: e.g. 2.0.0
     validations:
       required: true
 

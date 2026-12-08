@@ -1,0 +1,14 @@
+{
+    "extends": "../../../tsconfig.base.json",
+    "compilerOptions": {
+        "inlineSources": true,
+        "rootDir": "src",
+        "outDir": "dist/cjs",
+        "module": "CommonJS",
+        "moduleResolution": "Node10",
+        "verbatimModuleSyntax": false,
+        "rewriteRelativeImportExtensions": true,
+        "lib": ["ES2023", "DOM"]
+    },
+    "include": ["src"]
+}

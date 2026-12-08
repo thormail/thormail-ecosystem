@@ -3,7 +3,7 @@ Contributors: jodacame
 Tags: email, transactional, thormail, api, smtp
 Requires at least: 5.7
 Tested up to: 6.9
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -16,8 +16,8 @@ The Ultimate Delivery Platform. Official WordPress client for ThorMail (Self-Hos
 
 ThorMail is the Ultimate Delivery Platform. A high-performance, intelligent delivery infrastructure designed for scale, speed, and absolute reliability. This plugin seamlessly connects your WordPress site to your private ThorMail server, allowing you to bypass default wp_mail() limitations and wield sending power previously reserved for enterprise giants.
 
-For installation instructions and documentation, please visit [docs.thormail.io](https://docs.thormail.io).
-To learn more about the project, visit [thormail.io](https://thormail.io).
+For installation instructions and documentation, please visit [the ThorMail documentation](https://thormail.github.io/thormail/).
+ThorMail is free and open source: [github.com/thormail/thormail](https://github.com/thormail/thormail).
 
 **Why ThorMail?**
 
@@ -29,7 +29,7 @@ To learn more about the project, visit [thormail.io](https://thormail.io).
 
 == Installation ==
 
-1.  Ensure you have a ThorMail server instance running (see [thormail.io](https://thormail.io)).
+1.  Ensure you have a ThorMail server instance running (see [github.com/thormail/thormail](https://github.com/thormail/thormail)).
 2.  Upload the `thormail` folder to the `/wp-content/plugins/` directory.
 3.  Activate the plugin through the 'Plugins' menu in WordPress.
 4.  Go to **Settings > ThorMail**.
@@ -48,6 +48,11 @@ Not in version 1.0.0. Basic transactional emails (HTML/Text) are supported.
 1. Settings page configuration.
 
 == Changelog ==
+
+= 1.0.4 =
+*   Each send has an idempotency key, so a retry after a lost answer cannot send the message twice.
+*   A repeated key is treated as queued, with the ID of the first job.
+*   The health check is not retried.
 
 = 1.0.0 =
 *   Initial release.

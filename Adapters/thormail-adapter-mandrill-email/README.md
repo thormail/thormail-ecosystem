@@ -1,6 +1,6 @@
 # Mandrill Email Adapter for ThorMail
 
-Adapter for [ThorMail](https://thormail.io), the professional self-hosted delivery orchestration server.
+Adapter for [ThorMail](https://github.com/thormail/thormail), the free and open-source self-hosted messaging API.
 
 > [!IMPORTANT]
 > To use this adapter, you must have a running instance of **ThorMail** installed.
@@ -28,8 +28,8 @@ In your ThorMail dashboard, navigate to **Adapters** and select **Mandrill Email
 
 * **From Name**: The friendly name displayed to recipients (e.g., "My App Support").
 * **Subaccount ID**: Default subaccount to use for sending. Can be overridden per message.
-* **Webhook Authentication Key**: Secret key to verify webhook signatures.
-* **Webhook URL**: The exact URL configured in Mandrill for webhooks (required for signature verification).
+* **Webhook Authentication Key**: Secret key to verify webhook signatures. Set it: without it, anyone who knows your webhook address can send fake events.
+* **Webhook URL**: The exact URL configured in Mandrill for webhooks. Required when the Webhook Authentication Key is set.
 * **Adapter Name**: Internal name for this adapter instance.
 
 ## Features
@@ -148,12 +148,34 @@ To receive delivery status updates:
 | `spam` | COMPLAINED |
 | `reject` | HARD-REJECT |
 
+Other events (`send`, `deferral`, `unsub`, ...) are ignored.
+
 ## API Reference
 
 * [Mandrill Send Message](https://mailchimp.com/developer/transactional/api/messages/send-new-message/)
 * [Mandrill Webhooks](https://mailchimp.com/developer/transactional/docs/webhooks/)
 * [Error Glossary](https://mailchimp.com/developer/transactional/docs/error-glossary/)
 
+## Behavior
+
+* **Timeouts:** every request to Mandrill, and every download of an attachment, gives up after 20 seconds, before the 30 seconds that ThorMail allows.
+* **Retries:** a network error, a timeout, `429` and `5xx` are temporary, so ThorMail tries again or uses another adapter. Mandrill often answers `500` for errors that cannot work again (for example `Invalid_Key` or `ValidationError`): the adapter knows those names and ends the message. Any other answer, such as `4xx` or a rejected recipient, ends the message.
+* **Rate limits:** on `429` the adapter pauses for the seconds of the `Retry-After` header, or 60 seconds when there is none.
+* **Idempotency:** Mandrill has no idempotency key for sending, so ThorMail's key is not sent. A retry after a lost answer can send the message twice.
+* **Webhook signature:** Mandrill signs each request with `X-Mandrill-Signature` (HMAC-SHA1 of the webhook URL and the sorted fields, in base64). When **Webhook Authentication Key** is set, the adapter checks it in constant time and refuses a wrong or missing signature (ThorMail answers `400`). The **Webhook URL** must be set too. Mandrill signs no timestamp, so old requests cannot be detected. Without a key, events are accepted without a check, so set one.
+
+This adapter is maintained by the ThorMail project and is not endorsed by Mailchimp or Mandrill.
+
+## Development
+
+From the root of the [ecosystem repository](https://github.com/thormail/thormail-ecosystem):
+
+```bash
+docker compose run --rm workspace pnpm --filter thormail-adapter-mandrill-email test
+```
+
+The tests replace `fetch`. They never reach Mandrill.
+
 ## License
 
-ISC
+[MIT](LICENSE)

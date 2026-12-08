@@ -179,7 +179,7 @@ class ThorMail_Admin {
 	public function field_base_url() {
 		$options = get_option( $this->option_name );
 		$val     = isset( $options['base_url'] ) ? $options['base_url'] : '';
-		echo "<input type='url' name='" . esc_attr( $this->option_name ) . "[base_url]' value='" . esc_attr( $val ) . "' class='regular-text thormail-input' pPlaceholder='https://api.thormail.io'>";
+		echo "<input type='url' name='" . esc_attr( $this->option_name ) . "[base_url]' value='" . esc_attr( $val ) . "' class='regular-text thormail-input' placeholder='https://thormail.example.com'>";
 		echo "<p class='description'>" . esc_html__( 'The base URL of the ThorMail API server.', 'thormail-client' ) . "</p>";
 	}
 
@@ -374,10 +374,10 @@ class ThorMail_Admin {
                         </ul>
 
                         <div class="thormail-actions">
-                            <a href="https://thormail.io" target="_blank" class="button button-primary thormail-btn-block">
-                                <?php esc_html_e( 'Visit Official Website', 'thormail-client' ); ?> <span class="dashicons dashicons-external"></span>
+                            <a href="https://github.com/thormail/thormail" target="_blank" class="button button-primary thormail-btn-block">
+                                <?php esc_html_e( 'ThorMail on GitHub', 'thormail-client' ); ?> <span class="dashicons dashicons-external"></span>
                             </a>
-                            <a href="https://docs.thormail.io" target="_blank" class="button thormail-btn-block">
+                            <a href="https://thormail.github.io/thormail/" target="_blank" class="button thormail-btn-block">
                                 <?php esc_html_e( 'Read Documentation', 'thormail-client' ); ?> <span class="dashicons dashicons-book"></span>
                             </a>
                             <a href="https://github.com/thormail/thormail-ecosystem/" target="_blank" class="button thormail-btn-block">

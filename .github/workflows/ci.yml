@@ -1,0 +1,61 @@
+# Build, type check, lint and test every package, as `pnpm check` does. It must pass before a pull request is merged.
+name: CI
+
+on:
+  # Every branch, so the check also runs where a pull request is not open yet (and in `dev ci`, the local check of the dev server).
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push of the same branch replaces the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The changeset check compares with the base branch, so it needs the whole history.
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - name: Packages that changed have a changeset
+        if: github.event_name == 'pull_request'
+        run: pnpm changeset status --since=origin/${{ github.base_ref }}
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Known vulnerabilities in what the packages ship
+        run: pnpm audit --prod --audit-level high
+
+  # Commits follow Conventional Commits, because the history and the changelogs are read by people.
+  commitlint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npx --yes -p @commitlint/cli -p @commitlint/config-conventional commitlint --from "${{ github.event.pull_request.base.sha }}" --to "${{ github.event.pull_request.head.sha }}" --verbose

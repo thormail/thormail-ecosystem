@@ -1,5 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: "💬 Community Support & Questions"
-    url: "https://github.com/thormail/thormail-ecosystem/discussions"
-    about: "Please ask general questions or request help here."
+  - name: A problem of the ThorMail core
+    url: https://github.com/thormail/thormail/issues/new/choose
+    about: The backend, the worker and the dashboard have their own repository and issue tracker.
+  - name: A provider without adapter
+    url: https://github.com/thormail/thormail-ecosystem/discussions/new?category=new-adapter
+    about: Propose it first. An adapter is an npm package, and the guide of the core explains how to write it.
+  - name: Community support and questions
+    url: https://github.com/thormail/thormail-ecosystem/discussions
+    about: Ask a general question or ask for help here.

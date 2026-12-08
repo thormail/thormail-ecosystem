@@ -2,28 +2,51 @@
     "name": "thormail-adapter-ses",
     "version": "1.1.0",
     "description": "Amazon SES adapter for ThorMail using AWS SDK v3 (SESv2 Client)",
-    "main": "./index.js",
-    "exports": "./index.js",
     "type": "module",
+    "main": "./dist/index.js",
+    "exports": "./dist/index.js",
     "files": [
-        "index.js",
-        "README.md"
+        "dist",
+        "README.md",
+        "LICENSE"
     ],
     "author": "ThorMail",
-    "license": "ISC",
+    "license": "MIT",
+    "homepage": "https://github.com/thormail/thormail-ecosystem/tree/main/Adapters/thormail-adapter-ses#readme",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/thormail/thormail-ecosystem.git",
+        "directory": "Adapters/thormail-adapter-ses"
+    },
+    "bugs": {
+        "url": "https://github.com/thormail/thormail-ecosystem/issues"
+    },
     "keywords": [
         "thormail",
         "thormail-adapter",
-        "email",
-        "aws",
-        "ses",
         "amazon-ses",
+        "aws",
+        "email",
+        "ses",
         "sesv2"
     ],
+    "engines": {
+        "node": ">=24"
+    },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    },
+    "scripts": {
+        "build": "rm -rf dist && tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json --noEmit",
+        "test": "pnpm build && node --test \"test/*.test.ts\""
+    },
     "dependencies": {
         "@aws-sdk/client-sesv2": "^3.0.0"
     },
     "devDependencies": {
+        "@thormail/tooling": "workspace:*",
         "aws-sdk-client-mock": "^4.1.0"
     }
 }

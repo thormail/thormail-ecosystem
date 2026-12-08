@@ -3,12 +3,12 @@
  * Plugin Name:       ThorMail Client
  * Plugin URI:        https://github.com/thormail/thormail-ecosystem
  * Description:       Official WordPress client for self-hosted ThorMail servers. Connect to your private email infrastructure via API.
- * Version:           1.0.3
+ * Version:           1.0.4
  * Requires at least: 5.7
  * Tested up to:      6.9
  * Requires PHP:      7.4
  * Author:            ThorMail Team
- * Author URI:        https://thormail.io
+ * Author URI:        https://github.com/thormail/thormail
  * License:           GPLv2 or later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       thormail-client
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'THORMAIL_VERSION', '1.0.3' );
+define( 'THORMAIL_VERSION', '1.0.4' );
 define( 'THORMAIL_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'THORMAIL_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 

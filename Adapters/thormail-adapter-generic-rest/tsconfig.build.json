@@ -1,0 +1,5 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": { "inlineSources": true, "rootDir": "src", "outDir": "dist", "declaration": false },
+    "include": ["src"]
+}
