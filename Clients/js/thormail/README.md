@@ -2,7 +2,7 @@
 
 Official Node.js client for the **ThorMail Self-Hosted** API. Queue-based delivery for **email**, **SMS**, **push notifications**, and **webhooks**.
 
-For more information about ThorMail, visit [thormail.io](https://thormail.io).
+[ThorMail](https://github.com/thormail/thormail) is a free and open-source, self-hosted messaging API. This is its official client for Node.js. The contract of the API is in the [send API](https://github.com/thormail/thormail/blob/main/docs/contracts/api/send.md).
 
 [![npm version](https://img.shields.io/npm/v/@thormail/client)](https://www.npmjs.com/package/@thormail/client)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -15,10 +15,12 @@ For more information about ThorMail, visit [thormail.io](https://thormail.io).
 
 ## Features
 
-- � **Server-Side Optimized** - Exclusive for Node.js backends
+- 🖥️ **Server-Side Optimized** - Exclusive for Node.js backends
 - 🔒 **Secure** - Designed to keep your credentials safe on the server
 - 📦 **Zero Dependencies** - Lightweight and fast
 - 🔄 **Auto-retry** - Exponential backoff with jitter for reliability
+- 🧩 **ESM and CommonJS**, with TypeScript types included
+- 🔁 **Idempotency keys** - Retry a send without sending twice
 
 ## Installation
 
@@ -86,7 +88,7 @@ const client = new ThorMailClient({
 // With template
 const result = await client.send({
   to: 'user@example.com',
-  templateId: 'welcome-email',
+  templateId: 12, // the ID of an active template
   data: {
     name: 'John Doe',
     verificationCode: 'ABC123'
@@ -110,7 +112,7 @@ const result = await client.send({
 // Schedule for later
 const result = await client.send({
   to: 'user@example.com',
-  templateId: 'reminder',
+  templateId: 12,
   scheduledAt: '2024-12-25T09:00:00Z'
 });
 ```
@@ -154,7 +156,7 @@ const result = await client.send({
 
 ```javascript
 const result = await client.sendBatch({
-  templateId: 'newsletter',
+  templateId: 12,
   emails: [
     { to: 'alice@example.com', data: { name: 'Alice', promo: 'SAVE20' } },
     { to: 'bob@example.com', data: { name: 'Bob', promo: 'SAVE15' } },
@@ -165,6 +167,8 @@ const result = await client.sendBatch({
 console.log(`Queued ${result.count} messages`);
 console.log('Queue IDs:', result.ids);
 ```
+
+A batch has from 1 to 100 messages. It is all or nothing: if one message is invalid, none is queued. The other fields are defaults for all of them, and each message can override them.
 
 ### Check Job Status
 
@@ -197,8 +201,10 @@ try {
 
 #### Methods
 
-- `send(payload: MessagePayload)`: Queue a single message.
-- `sendBatch(payload: BatchPayload)`: Queue multiple messages efficiently.
+- `send(payload: MessagePayload)`: Queue a single message. Returns `{ id, status: 'accepted' }`. `202` means that it is in the queue, not that it was delivered.
+- `sendBatch(payload: BatchPayload)`: Queue from 1 to 100 messages in one request.
+- `status(id)`: Read the status of a job: `pending`, `processing`, `success`, `failed`, `bounced`, `discarded` or `unknown`.
+- `getRateLimitInfo()` and `isNearRateLimit()`: The limits that the last answer reported.
 - `configure(config)`: Update client configuration at runtime.
 - `getConfig()`: Get current configuration (sanitized).
 
@@ -209,7 +215,18 @@ Custom error class with helper methods:
 - `isRateLimited()`: 429 Too Many Requests
 - `isAuthError()`: 401 Unauthorized
 - `isSuppressed()`: 403 Recipient Suppressed
-- `isRetryable()`: Network errors or 5xx server errors
+- `isDuplicate()`: 409, the idempotency key was used before. `error.details.id` is the ID of the first job
+- `isRetryable()`: Network errors, timeouts, 429 or 5xx server errors
+
+## Development
+
+From the root of the [ecosystem repository](https://github.com/thormail/thormail-ecosystem):
+
+```bash
+docker compose run --rm workspace pnpm --filter @thormail/client test
+```
+
+The tests run against an invented server. They never call a real ThorMail.
 
 ## Requirements
 
@@ -218,4 +235,4 @@ Custom error class with helper methods:
 
 ## License
 
-MIT © ThorMail
+[MIT](LICENSE) © ThorMail
