@@ -63,6 +63,7 @@ thormail-adapter-x/
 
 - **Build:** `tsc` compiles `src/` to `dist/` as ESM for Node.js 24. No bundler and no minifier: the core shows the code to the user before installing it.
 - **Tests:** `node:test`. Each adapter runs the shared contract test (it loads `dist/index.js` the way the core does) and its own tests against a mock provider. Tests never call a real provider.
+- **Integration tests:** `integration/` installs every packed package, as the dashboard does, in the published images of ThorMail (`thormail/thormail-backend:2` and `-worker:2`), sets it up, sends through an invented provider and reads its notices. The client runs against the same ThorMail. The core does not test the official adapters, so this is where it is done. See the [guide](guides/testing/integration-tests.md). The CI runs it, and the release workflow runs it before it publishes.
 - **Release:** every change to a package has a Changeset. The release workflow opens a version PR. Merging it publishes the changed packages to npm with [Trusted Publishing](decisions/0002-publish-to-npm-with-trusted-publishing-and-changesets.md) (OIDC) and provenance. Nobody holds an npm token.
 
 ## Decisions that shape it

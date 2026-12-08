@@ -3,3 +3,4 @@ packages:
     - Clients/js/*
     - tooling
     - scripts
+    - integration

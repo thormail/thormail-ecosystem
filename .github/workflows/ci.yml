@@ -34,6 +34,21 @@ jobs:
         if: github.event_name == 'pull_request'
         run: pnpm changeset status --since=origin/${{ github.base_ref }}
 
+  # Every package, packed as npm would, against the published images of ThorMail. It needs Docker, so `dev ci` skips it.
+  integration:
+    if: github.actor != 'nektos/act'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:integration
+
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10

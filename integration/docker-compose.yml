@@ -1,0 +1,110 @@
+# Every adapter and the client, against the images that people run. Use ./run.sh: it packs the packages first.
+# Nothing is published and nothing is kept.
+name: thormail-integration
+
+# ThorMail finds the adapters in the registry of the tests, and trusts the invented providers.
+x-thormail: &thormail
+  DB_HOST: postgres
+  DB_USER: thormail
+  DB_PASSWORD: thormail
+  DB_NAME: thormail
+  ENCRYPTION_KEY: only-for-the-tests-0123456789abcdef0123456789abcdef
+  NPM_REGISTRY: http://registry:4873
+  NODE_EXTRA_CA_CERTS: /certificates/cert.pem
+
+services:
+  postgres:
+    image: thormail/postgres-thormail:${THORMAIL_VERSION:-2}
+    environment:
+      POSTGRES_USER: thormail
+      POSTGRES_PASSWORD: thormail
+      POSTGRES_DB: thormail
+    tmpfs: /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "thormail"]
+      interval: 1s
+      retries: 60
+
+  # The packages of this repository, and npmjs.org for what they need.
+  registry:
+    image: node:24-slim
+    command: node /integration/registry.ts
+    volumes:
+      - ./registry.ts:/integration/registry.ts:ro
+      - ./.packs:/packs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4873/-/ping').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 1s
+      retries: 60
+
+  backend:
+    image: thormail/thormail-backend:${THORMAIL_VERSION:-2}
+    init: true
+    environment:
+      <<: *thormail
+      JWT_SECRET: only-for-the-tests
+      EMAIL: owner@example.com
+      STARTUP_PASSWORD: Only-for-the-tests-1
+    volumes:
+      - certificates:/certificates:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      registry:
+        condition: service_healthy
+      certificates:
+        condition: service_completed_successfully
+
+  worker:
+    image: thormail/thormail-worker:${THORMAIL_VERSION:-2}
+    init: true
+    environment:
+      <<: *thormail
+      CONCURRENCY: 25
+    volumes:
+      - certificates:/certificates:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+
+  # A new certificate for each run. Only the containers of the tests trust it.
+  certificates:
+    image: alpine/openssl:3.5.10
+    command: >-
+      req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=thormail-integration
+      -keyout /certificates/key.pem -out /certificates/cert.pem
+      -addext subjectAltName=DNS:api.resend.com,DNS:mandrillapp.com,DNS:api.onesignal.com,DNS:api.telegram.org,DNS:ses.test,DNS:rest.test
+    volumes:
+      - certificates:/certificates
+
+  tests:
+    image: node:24-slim
+    working_dir: /integration
+    command: sh -ec "mkdir -p /client && tar -xzf /packs/thormail-client-*.tgz -C /client && node --test --test-concurrency=1 'test/**/*.test.ts'"
+    environment:
+      OWNER_PASSWORD: Only-for-the-tests-1
+      CLIENT_PATH: /client/package/dist/esm/index.js
+    volumes:
+      - ./test:/integration/test:ro
+      - ./.packs:/packs:ro
+      - certificates:/certificates:ro
+    networks:
+      default:
+        # The adapters call these names and find the invented providers of the tests.
+        aliases: [api.resend.com, mandrillapp.com, api.onesignal.com, api.telegram.org, ses.test, rest.test]
+    depends_on:
+      backend:
+        condition: service_healthy
+      worker:
+        condition: service_started
+      mailpit:
+        condition: service_healthy
+
+volumes:
+  certificates:

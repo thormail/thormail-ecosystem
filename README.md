@@ -89,7 +89,7 @@ docker compose run --rm workspace pnpm check   # build, type check, lint and tes
 docker compose run --rm workspace pnpm --filter thormail-adapter-smtp test
 ```
 
-If you have Node.js 24, `pnpm install` and `pnpm check` work without the container.
+If you have Node.js 24, `pnpm install` and `pnpm check` work without the container. `pnpm test:integration` (it needs Docker) tests every package in the published images of ThorMail.
 
 The tests use invented providers. They never send a real message. Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first pull request, and [docs/](docs) to see how it is built:
 

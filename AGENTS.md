@@ -31,13 +31,14 @@ Run them from the root.
 | Lint and format check | `pnpm lint` |
 | Tests | `pnpm test` |
 | All of the above, as the CI runs it | `pnpm check` |
+| Every package against the published images of ThorMail (needs Docker) | `pnpm test:integration` |
 | Declare a version change | `pnpm changeset` |
 
 Say in your report what you ran and what you did not.
 
 ## Hard rules
 
-- **Every change has tests, and `pnpm check` passes before a pull request.** A bug fix starts with a test that fails.
+- **Every change has tests, and `pnpm check` passes before a pull request.** A bug fix starts with a test that fails. A change to an adapter or the client also passes `pnpm test:integration` (the CI runs it). The core does not test the official adapters: this repository does.
 - **Do not break the adapter interface or `/v1` of the core.** The packages must keep working with the published versions of ThorMail that they declare.
 - **Strict TypeScript, compiled to `dist/index.js` with `main` and `exports`.** Do not minify: users read the code before they install it.
 - **No telemetry, no calls to any server but the provider of the adapter.** An adapter never reads local files, runs commands or writes secrets to logs.

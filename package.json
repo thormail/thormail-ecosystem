@@ -15,6 +15,7 @@
         "format": "prettier --write \"**/*.{ts,json,yml}\"",
         "test": "pnpm -r run test",
         "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test",
+        "test:integration": "sh integration/run.sh",
         "changeset": "changeset",
         "version-packages": "changeset version",
         "release": "pnpm build && node scripts/publish.ts"

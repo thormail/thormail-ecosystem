@@ -32,6 +32,8 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # Nothing is published unless the packages work in the images of ThorMail.
+      - run: pnpm test:integration
       - uses: changesets/action@v1
         with:
           version: pnpm version-packages

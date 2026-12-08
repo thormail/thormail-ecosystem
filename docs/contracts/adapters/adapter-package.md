@@ -54,6 +54,7 @@ The package default-exports a class with the methods of the core interface. The 
 - The adapter does not read local files and does not run commands.
 - Every package passes the shared contract test: the built `dist/index.js` loads the way the core loads it, and its metadata, schema and methods have the shapes of the core.
 - Every package has tests with a mock provider. Tests never reach a real provider.
+- Every adapter has a case in the [integration tests](../../guides/testing/integration-tests.md), which install it in the published images of ThorMail and send through an invented provider.
 
 ## Errors
 
