@@ -1,6 +1,6 @@
 {
     "name": "thormail-adapter-mandrill-email",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "description": "Mandrill (Mailchimp Transactional) email adapter for ThorMail",
     "type": "module",
     "main": "./dist/index.js",
