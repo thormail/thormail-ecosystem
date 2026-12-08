@@ -1,10 +1,9 @@
 /**
  * Publishes every package whose version is not on npm yet, then tags the versions.
  *
- * It runs `npm publish` itself, because `changeset publish` through pnpm printed "success" in the first release and
- * published nothing, without saying why. Here an error stops the workflow with the message of npm. npm needs 11.5.1 or
- * later for Trusted Publishing: the workflow authenticates with OIDC, with no token. The tarball comes from `pnpm pack`,
- * which replaces the `workspace:` ranges of the manifest by real versions.
+ * It runs `npm publish` itself, so the output of npm is in the log and an error fails the workflow with its message.
+ * npm needs 11.5.1 or later for Trusted Publishing: the workflow authenticates with OIDC, with no token. The tarball
+ * comes from `pnpm pack`, which replaces the `workspace:` ranges of the manifest by real versions.
  */
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
@@ -71,9 +70,13 @@ for (const { dir, manifest } of packagesToPublish()) {
         failed.push(label);
         continue;
     }
-    // The registry has the final word: an answer that is not success is a failure, whatever the exit code of a tool says.
-    const publish = run('npm', ['publish', join(folder, tarball), '--access', 'public', '--provenance'], dir, true);
-    if (publish.status !== 0 || !isPublished(manifest)) {
+    const publish = run('npm', ['publish', join(folder, tarball), '--access', 'public', '--provenance'], dir, false);
+    process.stdout.write(publish.out);
+    // The registry answers from a cache for some minutes, so `npm view` can miss a version that exists. npm itself never
+    // lets a version be published twice, and that answer means that it is there already: the run can be repeated safely.
+    if (/cannot publish over the previously published/i.test(publish.out)) {
+        console.log(`${label} is on npm already`);
+    } else if (publish.status !== 0) {
         console.error(`::error::${label} was not published`);
         failed.push(label);
     } else {

@@ -30,12 +30,12 @@ This repository holds the two edges of that picture: the **clients** that call t
 
 It is a pnpm workspace. Every package is independent: its own version, changelog and npm release.
 
-| Path | Package | Role |
-|---|---|---|
-| `Adapters/thormail-adapter-<provider>` | `thormail-adapter-<provider>` | One provider. A default-exported class that the core loads |
-| `Clients/js/thormail` | `@thormail/client` | Node.js client of the send API |
-| `Clients/wordpress/thormail-client` | not on npm | WordPress plugin that sends through the API |
-| `tooling/` | private | Shared test helpers: the adapter contract test and a mock provider server |
+| Path                                   | Package                       | Role                                                                      |
+| -------------------------------------- | ----------------------------- | ------------------------------------------------------------------------- |
+| `Adapters/thormail-adapter-<provider>` | `thormail-adapter-<provider>` | One provider. A default-exported class that the core loads                |
+| `Clients/js/thormail`                  | `@thormail/client`            | Node.js client of the send API                                            |
+| `Clients/wordpress/thormail-client`    | not on npm                    | WordPress plugin that sends through the API                               |
+| `tooling/`                             | private                       | Shared test helpers: the adapter contract test and a mock provider server |
 
 `@thormail/client` is built twice, to `dist/esm` and `dist/cjs`, because applications use both module systems. `exports` picks the right one and carries its types.
 
