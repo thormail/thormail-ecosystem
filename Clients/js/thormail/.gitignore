@@ -34,5 +34,3 @@ build/
 coverage/
 .nyc_output/
 
-# Tests
-test/
