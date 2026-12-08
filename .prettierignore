@@ -8,3 +8,4 @@ Dockers
 .github
 docker-compose.yml
 .pnpm-store
+Clients/js/thormail/src/version.ts

@@ -3,7 +3,7 @@ Contributors: jodacame
 Tags: email, transactional, thormail, api, smtp
 Requires at least: 5.7
 Tested up to: 6.9
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -48,6 +48,11 @@ Not in version 1.0.0. Basic transactional emails (HTML/Text) are supported.
 1. Settings page configuration.
 
 == Changelog ==
+
+= 1.0.4 =
+*   Each send has an idempotency key, so a retry after a lost answer cannot send the message twice.
+*   A repeated key is treated as queued, with the ID of the first job.
+*   The health check is not retried.
 
 = 1.0.0 =
 *   Initial release.

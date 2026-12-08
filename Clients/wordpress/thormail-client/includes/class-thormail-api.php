@@ -32,7 +32,8 @@ class ThorMail_API {
 	 * @return array|WP_Error Response body on success, WP_Error on failure.
 	 */
 	public function send( $payload ) {
-		return $this->request( '/v1/send', $payload );
+		// One key for all the attempts of this send, so a retry after a lost answer cannot send the message twice.
+		return $this->request( '/v1/send', $payload, 'POST', array( 'X-Idempotency-Key' => wp_generate_uuid4() ) );
 	}
 
     /**
@@ -41,7 +42,7 @@ class ThorMail_API {
      * @return array|WP_Error Response body on success, WP_Error on failure.
      */
     public function get_health() {
-        return $this->request( '/health', array(), 'GET' );
+        return $this->request( '/health', array(), 'GET', array(), 0 );
     }
 
 	/**
@@ -66,19 +67,24 @@ class ThorMail_API {
 	 * @param string $endpoint The API endpoint path.
 	 * @param array  $body     Request body data.
 	 * @param string $method   HTTP method (default: POST).
+	 * @param array  $headers  Extra request headers.
+	 * @param int    $max_retries Retries after a temporary failure (default: 3).
 	 * @return array|WP_Error  Decoded JSON response or WP_Error.
 	 */
-	private function request( $endpoint, $body, $method = 'POST' ) {
+	private function request( $endpoint, $body, $method = 'POST', $headers = array(), $max_retries = 3 ) {
 		$url = $this->base_url . $endpoint;
 
 		$args = array(
 			'method'    => $method,
-			'headers'   => array(
-				'Content-Type'   => 'application/json',
-				'Accept'         => 'application/json',
-				'X-Workspace-ID' => $this->workspace_id,
-				'X-API-Key'      => $this->api_key,
-				'X-Client-SDK'   => 'wordpress/' . THORMAIL_VERSION,
+			'headers'   => array_merge(
+				array(
+					'Content-Type'   => 'application/json',
+					'Accept'         => 'application/json',
+					'X-Workspace-ID' => $this->workspace_id,
+					'X-API-Key'      => $this->api_key,
+					'X-Client-SDK'   => 'wordpress/' . THORMAIL_VERSION,
+				),
+				$headers
 			),
 			'timeout'   => $this->timeout,
 			'blocking'  => true,
@@ -88,8 +94,7 @@ class ThorMail_API {
             $args['body'] = wp_json_encode( $body );
         }
 
-		$max_retries = 3;
-		$attempt     = 0;
+		$attempt = 0;
 
 		while ( $attempt <= $max_retries ) {
 			$response = wp_remote_request( $url, $args );
@@ -108,6 +113,14 @@ class ThorMail_API {
 				// Success
 				if ( $code >= 200 && $code < 300 ) {
 					return $data;
+				}
+
+				// The idempotency key was used before: an earlier attempt reached ThorMail and the message is queued.
+				if ( 409 === $code && isset( $data['code'], $data['id'] ) && 'idempotency_key_exists' === $data['code'] ) {
+					return array(
+						'id'     => $data['id'],
+						'status' => 'accepted',
+					);
 				}
 
 				// Retryable errors

@@ -101,7 +101,11 @@ importers:
         specifier: workspace:*
         version: link:../../tooling
 
-  Clients/js/thormail: {}
+  Clients/js/thormail:
+    devDependencies:
+      '@thormail/tooling':
+        specifier: workspace:*
+        version: link:../../../tooling
 
   tooling: {}
 

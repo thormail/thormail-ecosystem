@@ -170,3 +170,4 @@ publish.sh
 
 # pnpm store of the development container
 .pnpm-store/
+Clients/js/thormail/src/version.ts
