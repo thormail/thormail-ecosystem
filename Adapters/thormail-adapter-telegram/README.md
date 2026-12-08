@@ -1,6 +1,6 @@
 # Telegram Adapter for ThorMail
 
-Adapter for [ThorMail](https://thormail.io), the professional self-hosted delivery orchestration server.
+Adapter for [ThorMail](https://github.com/thormail/thormail), the free and open-source self-hosted messaging API.
 
 > [!IMPORTANT]
 > To use this adapter, you must have a running instance of **ThorMail** installed.
@@ -26,6 +26,7 @@ In your ThorMail dashboard, navigate to **Adapters** and select **Telegram**.
 ### Optional Fields
 
 * **Default Chat ID**: The default chat ID to send messages to if not specified in the `to` field.
+* **Webhook Secret Token**: The `secret_token` that you gave to Telegram in `setWebhook`. When set, a webhook without the right `X-Telegram-Bot-Api-Secret-Token` header is refused. Set it if you use webhooks.
 
 ## Usage
 
@@ -115,6 +116,28 @@ const result = await client.send({
 * **Auto-detection**: Automatically detects HTML in Markdown mode and switches accordingly.
 * **Lightweight**: Uses native fetch, no heavy dependencies.
 
+## Behavior
+
+* **Timeouts:** every request to Telegram gives up after 20 seconds, before the 30 seconds that ThorMail allows.
+* **Retries:** a network error, a timeout, a `429` (rate limit) or a `5xx` answer is temporary, so ThorMail tries again or uses another adapter. Any other answer of Telegram (for example `400 chat not found` or `403 bot was blocked`) ends the message.
+* **Rate limit:** on a `429`, the adapter pauses for the `retry_after` seconds that Telegram gives (or the `Retry-After` header, or 30 seconds).
+* **Idempotency:** the Telegram Bot API has no idempotency key, so the `idempotencyKey` is not sent. A retry after a timeout can send the message twice.
+* **Subject:** in HTML mode the subject is escaped, so characters like `<` and `&` are shown as text.
+* **Webhooks:** Telegram does not send delivery status for messages, so webhooks always map to no status. If you set the **Webhook Secret Token**, the `X-Telegram-Bot-Api-Secret-Token` header is checked in constant time and a wrong or missing one is refused. Without it, events are accepted unchecked, so set one.
+* **Secrets:** the bot token is removed from error messages.
+
+This adapter is maintained by the ThorMail project and is not endorsed by Telegram.
+
+## Development
+
+From the root of the [ecosystem repository](https://github.com/thormail/thormail-ecosystem):
+
+```bash
+docker compose run --rm workspace pnpm --filter thormail-adapter-telegram test
+```
+
+The tests replace `fetch`, so they never reach Telegram.
+
 ## License
 
-ISC
+[MIT](LICENSE)
