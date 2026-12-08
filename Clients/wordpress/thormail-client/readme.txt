@@ -16,8 +16,8 @@ The Ultimate Delivery Platform. Official WordPress client for ThorMail (Self-Hos
 
 ThorMail is the Ultimate Delivery Platform. A high-performance, intelligent delivery infrastructure designed for scale, speed, and absolute reliability. This plugin seamlessly connects your WordPress site to your private ThorMail server, allowing you to bypass default wp_mail() limitations and wield sending power previously reserved for enterprise giants.
 
-For installation instructions and documentation, please visit [docs.thormail.io](https://docs.thormail.io).
-To learn more about the project, visit [thormail.io](https://thormail.io).
+For installation instructions and documentation, please visit [the ThorMail documentation](https://thormail.github.io/thormail/).
+ThorMail is free and open source: [github.com/thormail/thormail](https://github.com/thormail/thormail).
 
 **Why ThorMail?**
 
@@ -29,7 +29,7 @@ To learn more about the project, visit [thormail.io](https://thormail.io).
 
 == Installation ==
 
-1.  Ensure you have a ThorMail server instance running (see [thormail.io](https://thormail.io)).
+1.  Ensure you have a ThorMail server instance running (see [github.com/thormail/thormail](https://github.com/thormail/thormail)).
 2.  Upload the `thormail` folder to the `/wp-content/plugins/` directory.
 3.  Activate the plugin through the 'Plugins' menu in WordPress.
 4.  Go to **Settings > ThorMail**.

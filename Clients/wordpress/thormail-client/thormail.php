@@ -8,7 +8,7 @@
  * Tested up to:      6.9
  * Requires PHP:      7.4
  * Author:            ThorMail Team
- * Author URI:        https://thormail.io
+ * Author URI:        https://github.com/thormail/thormail
  * License:           GPLv2 or later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       thormail-client
