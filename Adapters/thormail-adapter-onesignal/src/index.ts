@@ -1,10 +1,93 @@
-import crypto from 'crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type {
+    AdapterMetadata,
+    ConfigField,
+    Health,
+    SendParams,
+    SendResult,
+    ValidateResult,
+    WebhookResult
+} from '@thormail/tooling/adapter-types';
+
+const BASE_URL = 'https://api.onesignal.com';
+/** ThorMail stops waiting at 30 seconds, so the adapter gives up before. */
+const REQUEST_TIMEOUT_MS = 20_000;
+const DEFAULT_PAUSE_SECONDS = 60;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export interface OneSignalConfig {
+    appId?: string;
+    apiKey?: string;
+    fromEmail?: string;
+    fromName?: string;
+    custom_name?: string;
+    webhookHeaderKey?: string;
+    webhookHeaderValue?: string;
+}
+
+/** Event kinds of OneSignal Event Streams, and the status of ThorMail for each. */
+const EVENT_STATUS: Record<string, string> = {
+    sent: 'ACCEPTED',
+    received: 'ACCEPTED',
+    delivered: 'ACCEPTED',
+    opened: 'OPENED',
+    clicked: 'CLICKED',
+    bounced: 'HARD-REJECT',
+    hardbounced: 'HARD-REJECT',
+    failed: 'SOFT-REJECT',
+    errored: 'SOFT-REJECT',
+    spam_report: 'COMPLAINED',
+    reported_as_spam: 'COMPLAINED',
+    unsubscribed: 'HARD-REJECT',
+    supressed: 'HARD-REJECT',
+    suppressed: 'HARD-REJECT'
+};
+
+/** Fuzzy fallback, in order, for kinds that are not in the table. */
+const FUZZY_STATUS: Array<[string[], string]> = [
+    [['opened'], 'OPENED'],
+    [['clicked'], 'CLICKED'],
+    [['sent', 'delivered', 'received'], 'ACCEPTED'],
+    [['unsubscribed'], 'HARD-REJECT'],
+    [['spam'], 'COMPLAINED'],
+    [['boun'], 'HARD-REJECT'],
+    [['fail'], 'SOFT-REJECT']
+];
+
+/** An error of the API that carries what the adapter needs to decide on a retry. */
+class OneSignalError extends Error {
+    readonly isTemporary: boolean;
+    readonly pauseDuration?: number;
+
+    constructor(message: string, isTemporary: boolean, pauseDuration?: number) {
+        super(message);
+        this.isTemporary = isTemporary;
+        if (pauseDuration !== undefined) this.pauseDuration = pauseDuration;
+    }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function safeEqual(a: string, b: string): boolean {
+    const left = Buffer.from(a);
+    const right = Buffer.from(b);
+    return left.length === right.length && timingSafeEqual(left, right);
+}
+
+/** OneSignal needs a UUID as idempotency key. Other keys become a stable UUID-like string. */
+function toIdempotencyUuid(key: string): string {
+    if (UUID.test(key)) return key;
+    const h = createHash('sha1').update(key).digest('hex');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
 
 export default class OneSignalAdapter {
-    /**
-     * Defines the configuration form schema for the frontend.
-     */
-    static getConfigSchema() {
+    readonly #config: OneSignalConfig;
+
+    /** Defines the configuration form schema for the dashboard. */
+    static getConfigSchema(): ConfigField[] {
         return [
             {
                 name: 'appId',
@@ -72,10 +155,8 @@ export default class OneSignalAdapter {
         ];
     }
 
-    /**
-     * Defines adapter metadata for the registry.
-     */
-    static getMetadata() {
+    /** Defines adapter metadata for the registry. */
+    static getMetadata(): AdapterMetadata {
         return {
             name: 'OneSignal',
             description: 'Send transactional and marketing emails via OneSignal.',
@@ -83,279 +164,169 @@ export default class OneSignalAdapter {
         };
     }
 
-    /**
-     * @param {Object} config - { appId, apiKey, fromEmail, fromName }
-     */
-    constructor(config) {
-        this.config = config;
-        this.baseUrl = 'https://api.onesignal.com';
+    constructor(config: OneSignalConfig) {
+        this.#config = config;
     }
 
-    /**
-     * Helper to make HTTP requests
-     */
-    async _request(method, endpoint, body = null) {
-        const headers = {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Authorization': `Key ${this.config.apiKey}`
-        };
-
-        const options = {
-            method,
-            headers
-        };
-
-        if (body) {
-            options.body = JSON.stringify(body);
-        }
-
-        const response = await fetch(`${this.baseUrl}${endpoint}`, options);
-
-        let responseData;
+    /** Calls the API. Throws a OneSignalError that says if another try can work. */
+    async #request(method: 'GET' | 'POST', endpoint: string, body?: Record<string, unknown>): Promise<unknown> {
+        let response: Response;
         try {
-            responseData = await response.json();
-        } catch (e) {
-            responseData = { raw: await response.text() };
-        }
-
-        if (!response.ok) {
-            if (response.status === 429) {
-                const retryAfter = response.headers.get('Retry-After');
-                const error = new Error(`OneSignal Rate Limit Exceeded.`);
-                error.isRateLimit = true;
-                error.retryAfter = retryAfter ? parseInt(retryAfter, 10) : 60; // Default to 60s if missing
-                throw error;
-            }
-
-            const errorMsg = responseData.errors
-                ? (Array.isArray(responseData.errors) ? responseData.errors.join(', ') : JSON.stringify(responseData.errors))
-                : response.statusText;
-            throw new Error(`OneSignal API Error: ${errorMsg}`);
-        }
-
-        return responseData;
-    }
-
-    /**
-     * Validates the configuration by attempting to fetch app details.
-     */
-    async validateConfig() {
-        try {
-            await this._request('GET', `/apps/${this.config.appId}`);
-            return {
-                success: true,
-                message: 'Successfully connected to OneSignal.',
-                canValidate: true
-            };
+            response = await fetch(`${BASE_URL}${endpoint}`, {
+                method,
+                headers: {
+                    'Content-Type': 'application/json; charset=utf-8',
+                    Authorization: `Key ${this.#config.apiKey ?? ''}`
+                },
+                ...(body ? { body: JSON.stringify(body) } : {}),
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+            });
         } catch (error) {
-            return {
-                success: false,
-                message: `Connection failed: ${error.message}`,
-                canValidate: true
-            };
+            const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+            throw new OneSignalError(timedOut ? 'OneSignal request timeout' : 'Network error reaching OneSignal', true);
+        }
+
+        const text = await response.text().catch(() => '');
+        let data: unknown;
+        try {
+            data = JSON.parse(text);
+        } catch {
+            data = { raw: text };
+        }
+
+        if (response.ok) return data;
+
+        if (response.status === 429) {
+            const retryAfter = Number.parseInt(response.headers.get('Retry-After') ?? '', 10);
+            const pause = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : DEFAULT_PAUSE_SECONDS;
+            throw new OneSignalError('OneSignal Rate Limit Exceeded.', true, pause);
+        }
+
+        const errors = isRecord(data) ? data['errors'] : undefined;
+        const detail =
+            errors === undefined
+                ? response.statusText
+                : Array.isArray(errors)
+                  ? errors.map(String).join(', ')
+                  : JSON.stringify(errors);
+        throw new OneSignalError(`OneSignal API Error: ${detail}`, response.status >= 500);
+    }
+
+    /** Validates the configuration by attempting to fetch app details. */
+    async validateConfig(): Promise<ValidateResult> {
+        try {
+            await this.#request('GET', `/apps/${this.#config.appId ?? ''}`);
+            return { success: true, message: 'Successfully connected to OneSignal.', canValidate: true };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Unknown error';
+            return { success: false, message: `Connection failed: ${message}`, canValidate: true };
         }
     }
 
-    /**
-     * Sends an email via OneSignal.
-     * @param {Object} params - { to, subject, body, data, idempotencyKey }
-     */
-    async sendMail({ to, subject, body, data, idempotencyKey }) {
+    /** Sends an email via OneSignal. */
+    async sendMail({ to, subject, body, data, idempotencyKey }: SendParams): Promise<SendResult> {
         try {
-            // Prepare payload
-            // Using email_to instead of include_email_tokens to auto-create
-            // the email subscription if it doesn't exist in OneSignal
-            const payload = {
-                app_id: this.config.appId,
+            // `email_to` creates the email subscription when it does not exist in OneSignal.
+            const payload: Record<string, unknown> = {
+                app_id: this.#config.appId,
                 email_to: [to],
-                email_from_address: this.config.fromEmail
+                email_from_address: this.#config.fromEmail
             };
 
-            if (this.config.fromName) {
-                payload.email_from_name = this.config.fromName;
-            }
+            if (this.#config.fromName) payload['email_from_name'] = this.#config.fromName;
+            if (idempotencyKey) payload['idempotency_key'] = toIdempotencyUuid(idempotencyKey);
 
-            if (idempotencyKey) {
-                // OneSignal requires a valid UUID. If idempotencyKey is not a UUID (e.g. integer ID),
-                // we hash it to generate a deterministic UUID-like string.
-                const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-                if (uuidRegex.test(idempotencyKey)) {
-                    payload.idempotency_key = idempotencyKey;
-                } else {
-                    // Generate a deterministic UUID from the key using SHA-1 (UUID v5 simplified approach)
-                    // We treat the hash as the UUID bytes.
-                    const hash = crypto.createHash('sha1').update(String(idempotencyKey)).digest('hex');
-                    // Format as UUID: 8-4-4-4-12
-                    payload.idempotency_key = `${hash.substring(0, 8)}-${hash.substring(8, 12)}-${hash.substring(12, 16)}-${hash.substring(16, 20)}-${hash.substring(20, 32)}`;
-                }
-            }
-
-            // Handle Provider Template vs Standard Content
-            if (data && data._useProviderTemplate && data._templateId) {
-                // Use OneSignal Template
-                payload.template_id = data._templateId;
-
-                // Map remaining data as custom data/substitutions
-                const { _useProviderTemplate, _templateId, ...rest } = data;
+            const extra = isRecord(data) ? data : {};
+            if (extra['_useProviderTemplate'] && extra['_templateId']) {
+                payload['template_id'] = extra['_templateId'];
+                const rest = { ...extra };
+                delete rest['_useProviderTemplate'];
+                delete rest['_templateId'];
                 Object.assign(payload, rest);
-
             } else {
-                // Standard Content
-                payload.email_subject = subject;
-
-                // Use body directly as the source of HTML content
-                let htmlContent = body;
-
-                // OneSignal email_body expects HTML. Handle plain text if necessary.
-                if (htmlContent && !htmlContent.trim().startsWith('<')) {
-                    htmlContent = `<div>${htmlContent.replace(/\n/g, '<br>')}</div>`;
-                }
-                payload.email_body = htmlContent;
-
-                // Pass extra data if it's an object and not just a string
-                if (typeof data === 'object' && data !== null) {
-                    const { html, ...rest } = data;
-                    Object.assign(payload, rest);
-                }
+                payload['email_subject'] = subject;
+                // `email_body` expects HTML, so plain text is wrapped.
+                let html = body;
+                if (html && !html.trim().startsWith('<')) html = `<div>${html.replace(/\n/g, '<br>')}</div>`;
+                payload['email_body'] = html;
+                const rest = { ...extra };
+                delete rest['html'];
+                Object.assign(payload, rest);
             }
 
-            const result = await this._request('POST', '/notifications?c=email', payload);
-            if (!result.id) {
+            const result = await this.#request('POST', '/notifications?c=email', payload);
+            const id = isRecord(result) ? result['id'] : undefined;
+            if (typeof id !== 'string' || id === '') {
+                const errors = isRecord(result) ? result['errors'] : undefined;
                 return {
                     success: false,
-                    error: result?.errors || result,
+                    error: typeof errors === 'string' ? errors : JSON.stringify(errors ?? result),
                     isTemporary: false
                 };
             }
-
-            return {
-                success: true,
-                id: result.id,
-                response: result,
-                isTemporary: false
-            };
-
+            return { success: true, id, response: result, isTemporary: false };
         } catch (error) {
-            if (error.isRateLimit) {
+            if (error instanceof OneSignalError) {
                 return {
                     success: false,
                     error: error.message,
-                    isTemporary: true,
-                    pauseDuration: error.retryAfter ? error.retryAfter : 60 // Return seconds directly
+                    isTemporary: error.isTemporary,
+                    ...(error.pauseDuration !== undefined ? { pauseDuration: error.pauseDuration } : {})
                 };
             }
-
-            const isTemporary = error.message.includes('timeout') || error.message.includes('Network');
-
             return {
                 success: false,
-                error: error.message,
-                isTemporary
+                error: error instanceof Error ? error.message : 'Unknown error',
+                isTemporary: false
             };
         }
     }
 
-    /**
-     * Checks if the service is reachable.
-     */
-    async healthCheck() {
+    /** Checks if the service is reachable. */
+    async healthCheck(): Promise<Health> {
         try {
-            await this._request('GET', `/apps/${this.config.appId}`);
+            await this.#request('GET', `/apps/${this.#config.appId ?? ''}`);
             return 'HEALTHY';
-        } catch (error) {
+        } catch {
             return 'UNHEALTHY';
         }
     }
 
     /**
-     * Processes webhooks.
+     * Processes an Event Streams webhook. OneSignal has no signature scheme, so the only check is the
+     * optional shared header of the configuration, compared in constant time.
      */
-    async webhook(event, headers) {
-        // 1. Security Check: Validate Authentication
-        const { webhookHeaderKey, webhookHeaderValue } = this.config;
+    webhook(event: unknown, headers: Record<string, string | string[] | undefined>): Promise<WebhookResult> {
+        return new Promise((resolve) => {
+            resolve(this.#parseWebhook(event, headers));
+        });
+    }
 
+    #parseWebhook(event: unknown, headers: Record<string, string | string[] | undefined>): WebhookResult {
+        const { webhookHeaderKey, webhookHeaderValue } = this.#config;
         if (webhookHeaderKey && webhookHeaderValue) {
-            // Find the header (case-insensitive)
-            const headerName = Object.keys(headers).find(h => h.toLowerCase() === webhookHeaderKey.toLowerCase());
-            const value = headerName ? headers[headerName] : null;
-
-            if (value !== webhookHeaderValue) {
+            const name = Object.keys(headers).find((h) => h.toLowerCase() === webhookHeaderKey.toLowerCase());
+            const raw = name === undefined ? undefined : headers[name];
+            const value = Array.isArray(raw) ? raw[0] : raw;
+            if (value === undefined || !safeEqual(value, webhookHeaderValue)) {
                 throw new Error('Invalid Webhook Header Value');
             }
         }
 
-        // 2. Parse Event Data
-        // The event structure depends on the custom JSON payload configured in OneSignal.
-        // We expect the structure defined in README: { "event": { ... }, "message": { ... } }
-        // For robustness, we'll try to detect the structure.
+        const eventData = isRecord(event) ? event : {};
+        const messageData = isRecord(eventData['message']) ? eventData['message'] : {};
 
-        const eventData = event || {};
-        const messageData = eventData.message || {};
-
-        // 3. Map Event Type
-        // OneSignal "kind" -> ThorMail "type"
-        const EVENT_MAP = {
-            'sent': 'DELIVERED',
-            'received': 'DELIVERED',
-            'delivered': 'DELIVERED',
-            'opened': 'OPENED',
-            'clicked': 'CLICKED',
-            'bounced': 'BOUNCED',
-            'hardbounced': 'BOUNCED',
-            'failed': 'FAILED',
-            'errored': 'FAILED',
-            'spam_report': 'COMPLAINT',
-            'reported_as_spam': 'COMPLAINT',
-            'unsubscribed': 'UNSUBSCRIBED',
-            'supressed': 'BOUNCED',
-            'suppressed': 'BOUNCED'
-        };
-
-        const kind = eventData.kind;
-        let type = EVENT_MAP[kind] || 'UNKNOWN';
-
-        if (type === 'UNKNOWN' && kind && typeof kind === 'string') {
-            // Fuzzy matching fallback
-            if (kind.includes('opened')) type = 'OPENED';
-            else if (kind.includes('clicked')) type = 'CLICKED';
-            else if (kind.includes('sent') || kind.includes('delivered') || kind.includes('received')) type = 'DELIVERED';
-            else if (kind.includes('unsubscribed')) type = 'UNSUBSCRIBED';
-            else if (kind.includes('spam')) type = 'COMPLAINT';
-            else if (kind.includes('boun')) type = 'BOUNCED';
-            else if (kind.includes('fail')) type = 'FAILED';
+        const kind = eventData['kind'];
+        if (typeof kind !== 'string' || kind === '') return null;
+        let status = EVENT_STATUS[kind];
+        if (status === undefined) {
+            status = FUZZY_STATUS.find(([words]) => words.some((w) => kind.includes(w)))?.[1];
         }
-        if (type === 'UNKNOWN') {
-            return null; // Ignore unknown events
-        }
+        if (status === undefined) return null;
 
-        // 4. Construct ThorMail Event
-        // We need 'message_id' to correlate.
-        const externalId = eventData.external_id || messageData.id;
-
-
-        // 5. Map Type to Status String - This mapping is strictly accepted by ThorMail
-        const STATUS_MAP = {
-            'DELIVERED': 'ACCEPTED',
-            'OPENED': 'OPENED',
-            'CLICKED': 'CLICKED',
-            'BOUNCED': 'HARD-REJECT',
-            'FAILED': 'SOFT-REJECT', // Assuming temporary failure
-            'COMPLAINT': 'COMPLAINED',
-            'UNSUBSCRIBED': 'HARD-REJECT' // Treat unsubscribe as a hard rejection for future sends
-        };
-
-        const status = STATUS_MAP[type];
-        if (!status) {
-            return null; // Should not happen if mapping is exhaustive
-        }
-
-        // Note: ThorMail typically expects the adapter to return a recognized Event structure
-        // or for the system to handle normalization. 
-        // Based on request: return valid status and messageId, allow system to pick up 'events'
-        return {
-            status: status,
-            messageId: externalId
-        };
+        const candidates = [eventData['external_id'], messageData['id']];
+        const externalId = candidates.find((c): c is string => typeof c === 'string' && c !== '');
+        if (externalId === undefined) return null;
+        return { status, messageId: externalId };
     }
 }
