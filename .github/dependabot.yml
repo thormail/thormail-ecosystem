@@ -16,3 +16,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Version 2 pushes through the GitHub API, takes the token in `github-token` and renames inputs. Update the release
+      # workflow by hand first, and watch a release.
+      - dependency-name: changesets/action
+        update-types: [version-update:semver-major]
